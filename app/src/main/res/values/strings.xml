@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Folio</string>
+    <string name="abrir">Abrir menú</string>
+    <string name="cerrar">Cerrar menú</string>
+</resources>
