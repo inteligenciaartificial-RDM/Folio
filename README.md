@@ -1,0 +1,17 @@
+# Folio
+
+Gestor de archivos para Android de **RonnDu Corp.**
+
+## Compilar en GitHub (sin instalar nada)
+1. Crea un repositorio nuevo en GitHub y sube **todo el contenido** de esta carpeta (incluida la carpeta oculta `.github`).
+2. Entra en la pestaña **Actions**. La compilación arranca sola con cada subida (o pulsa *Compilar Folio → Run workflow*).
+3. Cuando termine, abre la ejecución y descarga **Folio-APK** (abajo, en *Artifacts*). Dentro está el `.apk`.
+4. En el teléfono instala el APK y concede "Acceso a todos los archivos" cuando Folio lo pida.
+
+## Versión
+- Se muestra en **Ajustes → Información** y en **Acerca de**, junto con el propietario.
+- Cada compilación sube sola: `1.0.1`, `1.0.2`, `1.0.3`…
+- Para cambiar el principio (por ejemplo `1.1`), edita `folioVersion` en `gradle.properties`.
+
+## Nubes
+Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc. si su app está instalada en el teléfono.
