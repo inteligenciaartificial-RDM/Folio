@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg)
             addView(toolbar, M, dp(56))
             addView(content, LinearLayout.LayoutParams(M, 0, 1f))
-            addView(bottom, M, W)
+            addView(this@MainActivity.bottom, M, W)
         }
         drawerPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg) }
         drawer = DrawerLayout(this)
