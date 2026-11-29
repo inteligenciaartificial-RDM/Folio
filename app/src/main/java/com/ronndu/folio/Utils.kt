@@ -72,6 +72,9 @@ fun Context.sizeStr(n: Long): String {
 fun Context.dateStr(ms: Long): String =
     SimpleDateFormat(DATE_FMTS[sp().getInt("datefmt", 0)], Locale.getDefault()).format(Date(ms))
 
+fun Context.dateTimeStr(ms: Long): String =
+    dateStr(ms) + " " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
 fun Context.versionName(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
 
 fun Context.about() {

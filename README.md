@@ -22,3 +22,9 @@ Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc.
 - Reproductor propio de audio (lista, repetir, siguiente/anterior) y de video (pantalla completa).
 - Nube: Google Drive, OneDrive, Dropbox, MEGA, Box y pCloud (requieren su app instalada).
 - Análisis: porcentaje, categorías, aplicaciones (con acceso de uso) y limpieza de caché.
+
+## Versión actual
+- Miniaturas en el listado: imágenes, carátulas de audio, fotogramas de video e iconos de APK.
+- Vistas: lista, cuadrícula y detalles (menú ⋮ → Vista).
+- Visor de imágenes propio con zoom, arrastre y deslizar para cambiar de foto.
+- Orden de archivos y de aplicaciones (nombre, tamaño, fechas, tipo).

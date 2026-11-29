@@ -3,6 +3,7 @@ package com.ronndu.folio
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
@@ -10,6 +11,8 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import kotlin.math.cos
 import kotlin.math.sin
@@ -127,6 +130,11 @@ fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp 
     v.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor(a), c2)).apply { cornerRadius = dp(radDp).toFloat() }
     val pd = dp(sizeDp) / 4
     v.setPadding(pd, pd, pd, pd)
+    v.scaleType = ImageView.ScaleType.FIT_CENTER
+    v.clipToOutline = true
+    v.outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, o: Outline) { o.setRoundRect(0, 0, view.width, view.height, dp(radDp).toFloat()) }
+    }
     v.setImageDrawable(Glyph(t, Color.WHITE, c2))
 }
 

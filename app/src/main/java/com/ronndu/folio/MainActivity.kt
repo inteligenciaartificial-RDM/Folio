@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -44,6 +45,7 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.drawerlayout.widget.DrawerLayout
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.io.File
@@ -64,7 +66,7 @@ private val PROV = listOf(
 
 class Tile(val g: String, val t: String, val s: String, val go: () -> Unit)
 class VH(v: View, val ic: ImageView, val a: TextView, val b: TextView, val ck: TextView) : RecyclerView.ViewHolder(v)
-class AppInfo(val label: String, val pkg: String, val size: Long, val ver: String, val icon: Drawable, val src: String)
+class AppInfo(val label: String, val pkg: String, val size: Long, val ver: String, val icon: Drawable, val src: String, val inst: Long, val upd: Long)
 
 class MainActivity : AppCompatActivity() {
     lateinit var pal: Pal
@@ -142,6 +144,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBar(t: String) { supportActionBar?.title = t }
     private fun gname(n: String) = catOf(n).ifEmpty { "file" }
+    private fun setThumb(v: ImageView, b: Bitmap) { v.setPadding(0, 0, 0, 0); v.scaleType = ImageView.ScaleType.CENTER_CROP; v.setImageBitmap(b) }
     private fun ico(a: AppInfo): Drawable = a.icon.constantState?.newDrawable() ?: a.icon
     private fun installed(pkg: String) = try { packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
 
@@ -227,8 +230,8 @@ class MainActivity : AppCompatActivity() {
             .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || (it.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 }
             .map { ai ->
                 val sz = File(ai.sourceDir).length() + (ai.splitSourceDirs?.sumOf { File(it).length() } ?: 0L)
-                val ver = try { pm.getPackageInfo(ai.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
-                AppInfo(pm.getApplicationLabel(ai).toString(), ai.packageName, sz, ver, pm.getApplicationIcon(ai), ai.sourceDir)
+                val pi = try { pm.getPackageInfo(ai.packageName, 0) } catch (e: Exception) { null }
+                AppInfo(pm.getApplicationLabel(ai).toString(), ai.packageName, sz, pi?.versionName ?: "", pm.getApplicationIcon(ai), ai.sourceDir, pi?.firstInstallTime ?: 0L, pi?.lastUpdateTime ?: 0L)
             }
             .sortedBy { it.label.lowercase() }
     }
@@ -300,12 +303,28 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- explorador ----------
     private fun sorted(l: List<Node>): List<Node> {
-        val cmp = when (sp().getInt("sort", 0)) {
-            1 -> compareByDescending<Node> { it.time }
-            2 -> compareByDescending<Node> { it.size }
+        val cmp: Comparator<Node> = when (sp().getInt("sort", 0)) {
+            1 -> compareByDescending<Node> { it.name.lowercase() }
+            2 -> compareByDescending<Node> { it.time }
+            3 -> compareBy<Node> { it.time }
+            4 -> compareByDescending<Node> { it.size }
+            5 -> compareBy<Node> { it.size }
+            6 -> compareBy<Node> { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.name.lowercase() }
             else -> compareBy<Node> { it.name.lowercase() }
         }
         return l.sortedWith(compareByDescending<Node> { it.isDir }.then(cmp))
+    }
+
+    private fun fileSortDialog() {
+        choose("Ordenar por", listOf("Nombre (A-Z)", "Nombre (Z-A)", "Fecha (recientes primero)", "Fecha (antiguos primero)", "Tamaño (mayor primero)", "Tamaño (menor primero)", "Tipo")) { i ->
+            sp().edit().putInt("sort", i).apply(); if (mode == "browse") showBrowse()
+        }
+    }
+
+    private fun appSortDialog() {
+        choose("Ordenar aplicaciones por", listOf("Nombre (A-Z)", "Nombre (Z-A)", "Tamaño (mayor primero)", "Tamaño (menor primero)", "Fecha de instalación", "Última actualización")) { i ->
+            sp().edit().putInt("appsort", i).apply(); showApps()
+        }
     }
 
     private fun showBrowse() {
@@ -320,7 +339,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(tv("Cargando…", 15f, pal.sub).apply { gravity = Gravity.CENTER }, M, M)
         pool.execute {
             val l = (ov ?: st?.children() ?: emptyList()).filter { hidden || !it.name.startsWith(".") }
-            val s = if (ov != null) l else sorted(l)
+            val s = sorted(l)
             ui.post { if (g == gen) { cur = s; drawList() } }
         }
     }
@@ -340,9 +359,14 @@ class MainActivity : AppCompatActivity() {
         if (shown.isEmpty()) {
             col.addView(tv("No hay archivos aquí", 15f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(60), 0, 0) }, M, W)
         } else {
-            val r = RecyclerView(this).apply { layoutManager = LinearLayoutManager(this@MainActivity); adapter = Adp(shown) }
+            val vm = sp().getInt("view", 0)
+            val r = RecyclerView(this).apply {
+                layoutManager = if (vm == 1) GridLayoutManager(this@MainActivity, 3) else LinearLayoutManager(this@MainActivity)
+                adapter = Adp(shown, vm)
+                clipToPadding = false; setPadding(0, 0, 0, dp(80))
+            }
             rv = r
-            col.addView(r, M, M)
+            col.addView(r, LinearLayout.LayoutParams(M, 0, 1f))
         }
         content.addView(col, M, M)
         if (listOverride == null && stack.isNotEmpty()) {
@@ -354,17 +378,34 @@ class MainActivity : AppCompatActivity() {
         refreshBottom()
     }
 
-    inner class Adp(val d: List<Node>) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    inner class Adp(val d: List<Node>, val vm: Int) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         override fun getItemCount() = d.size
         override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
-            val row = LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
+            val ctx = this@MainActivity
+            if (vm == 1) {
+                val w = resources.displayMetrics.widthPixels / 3 - dp(12)
+                val ic = iconTile("file", 80, 14)
+                val a = tv("", 12f, pal.tx).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, 0) }
+                val b = tv("", 10f, pal.sub).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                val ck = tv("", 18f, pal.ac)
+                val inner = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(6), dp(6), dp(6)) }
+                inner.addView(ic, w, w); inner.addView(a, M, W); inner.addView(b, M, W)
+                val fl = FrameLayout(ctx).apply { layoutParams = RecyclerView.LayoutParams(M, W) }
+                fl.addView(inner, M, W)
+                fl.addView(ck, FrameLayout.LayoutParams(W, W, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(10), dp(12), 0) })
+                return VH(fl, ic, a, b, ck)
+            }
+            val big = vm == 2
+            val sz = if (big) 64 else 44
+            val row = LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(if (big) 12 else 10), dp(14), dp(if (big) 12 else 10))
                 layoutParams = RecyclerView.LayoutParams(M, W)
             }
-            val ic = iconTile("file", 44)
-            row.addView(ic, dp(44), dp(44))
-            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
-            val a = tv("", 16f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+            val ic = iconTile("file", sz)
+            row.addView(ic, dp(sz), dp(sz))
+            val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+            val a = tv("", 16f, pal.tx).apply { maxLines = if (big) 2 else 1; ellipsize = TextUtils.TruncateAt.END }
             val b = tv("", 12f, pal.sub)
             col.addView(a); col.addView(b)
             row.addView(col, LinearLayout.LayoutParams(0, W, 1f))
@@ -375,10 +416,34 @@ class MainActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
             val n = d[pos]; val h = holder as VH
+            val tile = if (n.isDir) "folder" else gname(n.name)
             h.a.text = n.name
-            applyTile(h.ic, if (n.isDir) "folder" else gname(n.name), 44)
-            h.b.text = if (n.isDir) dateStr(n.time) else "${sizeStr(n.size)} · ${dateStr(n.time)}"
-            val s = sel.contains(n.key)
+            when (vm) {
+                1 -> applyTile(h.ic, tile, 80, 14)
+                2 -> applyTile(h.ic, tile, 64, 16)
+                else -> applyTile(h.ic, tile, 44, 11)
+            }
+            val ext = n.name.substringAfterLast('.', "").uppercase()
+            h.b.text = when (vm) {
+                1 -> if (n.isDir) "Carpeta" else sizeStr(n.size)
+                2 -> {
+                    val l1 = if (n.isDir) (if (n.file != null) "Carpeta · ${n.file.list()?.size ?: 0} elementos" else "Carpeta")
+                    else "${sizeStr(n.size)} · ${ext.ifEmpty { "Archivo" }}"
+                    val l3 = if (listOverride != null || filter.isNotBlank()) "\n" + (n.file?.parent ?: "") else ""
+                    "$l1\n${dateTimeStr(n.time)}$l3"
+                }
+                else -> if (n.isDir) dateStr(n.time) else "${sizeStr(n.size)} · ${dateStr(n.time)}"
+            }
+            val key = n.key
+            h.ic.tag = key
+            val c = catOf(n.name)
+            if (!n.isDir && (c == "img" || c == "vid" || c == "aud" || c == "app")) {
+                val px = if (vm == 0) 160 else 320
+                val cached = Thumbs.peek(n, px)
+                if (cached != null) setThumb(h.ic, cached)
+                else Thumbs.load(this@MainActivity, n, px) { bmp -> if (bmp != null && h.ic.tag == key) setThumb(h.ic, bmp) }
+            }
+            val s = sel.contains(key)
             h.itemView.setBackgroundColor(if (s) (pal.ac and 0xFFFFFF) or 0x40000000 else Color.TRANSPARENT)
             h.ck.text = if (sel.isNotEmpty()) (if (s) "✔" else "○") else ""
             h.itemView.setOnClickListener { click(n) }
@@ -501,10 +566,11 @@ class MainActivity : AppCompatActivity() {
             sp().edit().putString("recent", (listOf(f.path) + r).take(30).joinToString("\n")).apply()
         }
         val c = catOf(n.name)
-        if (c == "aud" || c == "vid") {
+        if (c == "aud" || c == "vid" || c == "img") {
             val list = (if (cur.any { it.key == n.key }) cur else listOf(n)).filter { !it.isDir && catOf(it.name) == c }
             val i = list.indexOfFirst { it.key == n.key }.coerceAtLeast(0)
-            startActivity(Intent(this, PlayerActivity::class.java)
+            val target = if (c == "img") ImageViewerActivity::class.java else PlayerActivity::class.java
+            startActivity(Intent(this, target)
                 .putExtra("uris", list.map { it.key }.toTypedArray())
                 .putExtra("names", list.map { it.name }.toTypedArray())
                 .putExtra("idx", i).putExtra("video", c == "vid"))
@@ -535,11 +601,25 @@ class MainActivity : AppCompatActivity() {
     // ---------- aplicaciones ----------
     private fun showApps() {
         mode = "apps"; sel.clear(); refreshBottom(); setBar("Aplicaciones"); content.removeAllViews()
+        val so = sp().getInt("appsort", 0).coerceIn(0, 5)
+        val list = when (so) {
+            1 -> apps.sortedByDescending { it.label.lowercase() }
+            2 -> apps.sortedByDescending { it.size }
+            3 -> apps.sortedBy { it.size }
+            4 -> apps.sortedByDescending { it.inst }
+            5 -> apps.sortedByDescending { it.upd }
+            else -> apps.sortedBy { it.label.lowercase() }
+        }
+        val sn = listOf("nombre (A-Z)", "nombre (Z-A)", "tamaño (mayor primero)", "tamaño (menor primero)", "fecha de instalación", "última actualización")[so]
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(16)) }
-        col.addView(tv("Instaladas (${apps.size})", 14f, pal.ac, true).apply { setPadding(dp(16), dp(10), dp(16), dp(6)) })
-        apps.forEach { a ->
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(6)) }
+        head.addView(tv("Instaladas (${apps.size}) · $sn", 13f, pal.ac, true), LinearLayout.LayoutParams(0, W, 1f))
+        head.addView(tv("ORDENAR", 13f, pal.tx, true).apply { setPadding(dp(12), dp(8), 0, dp(8)); setOnClickListener { appSortDialog() } })
+        col.addView(head)
+        list.forEach { a ->
             val lead = ImageView(this).apply { setImageDrawable(ico(a)) }
-            col.addView(drowV(lead, a.label, "${a.ver} · ${sizeStr(a.size)}", 44) { appDialog(a) })
+            val extra = when (so) { 4 -> " · ${dateStr(a.inst)}"; 5 -> " · ${dateStr(a.upd)}"; else -> "" }
+            col.addView(drowV(lead, a.label, "${a.ver} · ${sizeStr(a.size)}$extra", 44) { appDialog(a) })
         }
         val apks = index.filter { catOf(it.name) == "app" }
         if (apks.isNotEmpty()) {
@@ -830,7 +910,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- menú superior ----------
     override fun onCreateOptionsMenu(m: Menu): Boolean {
-        listOf("Buscar", "Ordenar", "Seleccionar todo", "Ajustes", "Acerca de Folio").forEachIndexed { i, t -> m.add(0, i, i, t) }
+        listOf("Buscar", "Ordenar", "Vista", "Seleccionar todo", "Ajustes", "Acerca de Folio").forEachIndexed { i, t -> m.add(0, i, i, t) }
         return true
     }
 
@@ -838,10 +918,11 @@ class MainActivity : AppCompatActivity() {
         if (toggle.onOptionsItemSelected(mi)) return true
         when (mi.itemId) {
             0 -> ask("Buscar en esta carpeta", filter) { q -> filter = q; if (mode == "browse") drawList() }
-            1 -> choose("Ordenar por", listOf("Nombre", "Fecha", "Tamaño")) { i -> sp().edit().putInt("sort", i).apply(); if (mode == "browse") showBrowse() }
-            2 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size} seleccionados"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
-            3 -> startActivity(Intent(this, SettingsActivity::class.java))
-            4 -> about()
+            1 -> if (mode == "apps") appSortDialog() else fileSortDialog()
+            2 -> choose("Vista", listOf("Lista", "Cuadrícula", "Detalles")) { i -> sp().edit().putInt("view", i).apply(); if (mode == "browse") drawList() }
+            3 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size} seleccionados"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
+            4 -> startActivity(Intent(this, SettingsActivity::class.java))
+            5 -> about()
         }
         return true
     }
