@@ -15,3 +15,10 @@ Gestor de archivos para Android de **RonnDu Corp.**
 
 ## Nubes
 Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc. si su app está instalada en el teléfono.
+
+## Novedades
+- Iconos vectoriales propios con degradados (sin emojis).
+- Aplicaciones: lista de apps instaladas (abrir, info, desinstalar, copiar o compartir APK) y archivos APK.
+- Reproductor propio de audio (lista, repetir, siguiente/anterior) y de video (pantalla completa).
+- Nube: Google Drive, OneDrive, Dropbox, MEGA, Box y pCloud (requieren su app instalada).
+- Análisis: porcentaje, categorías, aplicaciones (con acceso de uso) y limpieza de caché.

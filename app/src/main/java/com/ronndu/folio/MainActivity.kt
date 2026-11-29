@@ -1,10 +1,15 @@
 package com.ronndu.folio
 
 import android.Manifest
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -12,7 +17,9 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.TextUtils
@@ -21,12 +28,13 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.ActionBarDrawerToggle
@@ -43,10 +51,20 @@ import java.util.concurrent.Executors
 
 private const val M = ViewGroup.LayoutParams.MATCH_PARENT
 private const val W = ViewGroup.LayoutParams.WRAP_CONTENT
-private val COL = listOf("#9C5BD6", "#1AA395", "#D33333", "#3B82F6", "#6BBF3A", "#999999")
+private val CATCOL = mapOf("img" to "#AB47BC", "aud" to "#26A69A", "vid" to "#EF5350", "doc" to "#42A5F5", "arc" to "#8D6E63", "other" to "#90A4AE")
+private val CATNAME = mapOf("img" to "Imágenes", "aud" to "Audio", "vid" to "Videos", "doc" to "Documentos", "arc" to "Archivos", "other" to "Otros")
+private val PROV = listOf(
+    Pair("Google Drive", "com.google.android.apps.docs"),
+    Pair("OneDrive", "com.microsoft.skydrive"),
+    Pair("Dropbox", "com.dropbox.android"),
+    Pair("MEGA", "mega.privacy.android.app"),
+    Pair("Box", "com.box.android"),
+    Pair("pCloud", "com.pcloud.pcloud")
+)
 
-class Tile(val e: String, val t: String, val s: String, val go: () -> Unit)
-class VH(v: View, val ic: TextView, val a: TextView, val b: TextView, val ck: TextView) : RecyclerView.ViewHolder(v)
+class Tile(val g: String, val t: String, val s: String, val go: () -> Unit)
+class VH(v: View, val ic: ImageView, val a: TextView, val b: TextView, val ck: TextView) : RecyclerView.ViewHolder(v)
+class AppInfo(val label: String, val pkg: String, val size: Long, val ver: String, val icon: Drawable, val src: String)
 
 class MainActivity : AppCompatActivity() {
     lateinit var pal: Pal
@@ -70,9 +88,14 @@ class MainActivity : AppCompatActivity() {
     private var clip: List<Node> = emptyList()
     private var cut = false
     private var index: List<File> = emptyList()
+    private var apps: List<AppInfo> = emptyList()
     private var drawerTab = 0
     private var gen = 0
     private var rv: RecyclerView? = null
+    private var anaMore = false
+    private var appStats: List<Pair<AppInfo, Long>>? = null
+    private var statsBusy = false
+    private var junk: List<File>? = null
 
     private val pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
         if (u != null) {
@@ -80,6 +103,7 @@ class MainActivity : AppCompatActivity() {
             val s = sp().getStringSet("clouds", emptySet())!!.toMutableSet()
             s.add(u.toString())
             sp().edit().putStringSet("clouds", s).apply()
+            toast("Nube conectada")
             showClouds(); buildDrawer()
         }
     }
@@ -117,8 +141,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setBar(t: String) { supportActionBar?.title = t }
-
-    private fun icon(c: String) = when (c) { "img" -> "🖼️"; "aud" -> "🎵"; "vid" -> "🎞️"; "doc" -> "📄"; "app" -> "🤖"; else -> "📎" }
+    private fun gname(n: String) = catOf(n).ifEmpty { "file" }
+    private fun ico(a: AppInfo): Drawable = a.icon.constantState?.newDrawable() ?: a.icon
+    private fun installed(pkg: String) = try { packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
 
     // ---------- ciclo de vida ----------
     override fun onCreate(b: Bundle?) {
@@ -160,14 +185,14 @@ class MainActivity : AppCompatActivity() {
         if (!hasPerm()) { mode = "perm"; showPerm(); return }
         if (mode == "perm") mode = "home"
         buildDrawer()
-        scan { if (mode == "home") showHome() }
+        scan { if (mode == "home") showHome() else if (mode == "apps") showApps() else if (mode == "analysis") showAnalysis() }
         if (mode == "browse") showBrowse()
     }
 
     private fun back() {
         when {
             drawer.isDrawerOpen(Gravity.START) -> drawer.closeDrawers()
-            sel.isNotEmpty() -> { sel.clear(); refreshBottom(); drawList() }
+            sel.isNotEmpty() -> { sel.clear(); setBar(barTitle); refreshBottom(); rv?.adapter?.notifyDataSetChanged() }
             mode == "browse" && stack.size > 1 && listOverride == null -> { stack.removeAt(stack.size - 1); filter = ""; showBrowse() }
             mode != "home" -> showHome()
             else -> finish()
@@ -187,13 +212,25 @@ class MainActivity : AppCompatActivity() {
     private fun showPerm() {
         content.removeAllViews(); setBar("Folio"); refreshBottom()
         val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(30), 0, dp(30), 0) }
-        c.addView(tv("📁", 56f, pal.tx))
-        c.addView(tv("Folio necesita acceso a tus archivos para mostrarlos y administrarlos.", 16f, pal.tx).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(20)) })
+        c.addView(iconTile("folder", 96, 28), dp(96), dp(96))
+        c.addView(tv("Folio necesita acceso a tus archivos para mostrarlos y administrarlos.", 16f, pal.tx).apply { gravity = Gravity.CENTER; setPadding(0, dp(18), 0, dp(20)) })
         c.addView(tv("Conceder acceso", 16f, Color.BLACK, true).apply {
             gravity = Gravity.CENTER; setPadding(dp(24), dp(12), dp(24), dp(12)); background = bg(pal.ac, 24)
             setOnClickListener { askPerm() }
         })
         content.addView(c, M, M)
+    }
+
+    private fun loadApps(): List<AppInfo> {
+        val pm = packageManager
+        return pm.getInstalledApplications(0)
+            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || (it.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 }
+            .map { ai ->
+                val sz = File(ai.sourceDir).length() + (ai.splitSourceDirs?.sumOf { File(it).length() } ?: 0L)
+                val ver = try { pm.getPackageInfo(ai.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+                AppInfo(pm.getApplicationLabel(ai).toString(), ai.packageName, sz, ver, pm.getApplicationIcon(ai), ai.sourceDir)
+            }
+            .sortedBy { it.label.lowercase() }
     }
 
     private fun scan(done: () -> Unit) {
@@ -202,7 +239,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 root.walkTopDown().onEnter { !it.name.startsWith(".") && it.name != "Android" }.forEach { if (it.isFile) l.add(it) }
             } catch (e: Exception) { }
-            ui.post { index = l; done() }
+            val ap = try { loadApps() } catch (e: Exception) { emptyList() }
+            ui.post { index = l; apps = ap; done() }
         }
     }
 
@@ -218,18 +256,18 @@ class MainActivity : AppCompatActivity() {
         fun cat(c: String) = index.filter { catOf(it.name) == c }
         val week = System.currentTimeMillis() - 7 * 86400000L
         val tiles = listOf(
-            Tile("💾", "Almacenamiento", "${sizeStr(used)} / ${sizeStr(tot)}") { goDir(root, "Almacenamiento") },
-            Tile("⬇️", "Descargas", sub(index.filter { it.path.startsWith(dl.path) })) { goDir(dl, "Descargas") },
-            Tile("📊", "Análisis", "${used * 100 / tot}% utilizado") { showAnalysis() },
-            Tile("🖼️", "Imágenes", sub(cat("img"))) { showCat("img", "Imágenes") },
-            Tile("🎵", "Audio", sub(cat("aud"))) { showCat("aud", "Audio") },
-            Tile("🎞️", "Videos", sub(cat("vid"))) { showCat("vid", "Videos") },
-            Tile("📄", "Documentos", sub(cat("doc"))) { showCat("doc", "Documentos") },
-            Tile("🤖", "Aplicaciones", sub(cat("app"))) { showCat("app", "Aplicaciones") },
-            Tile("🕒", "Nuevos archivos", sub(index.filter { it.lastModified() > week })) { showCat("new", "Nuevos archivos") },
-            Tile("☁️", "Nube", "${sp().getStringSet("clouds", emptySet())!!.size} cuentas") { showClouds() },
-            Tile("🖥️", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") },
-            Tile("💻", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
+            Tile("storage", "Almacenamiento", "${sizeStr(used)} / ${sizeStr(tot)}") { goDir(root, "Almacenamiento") },
+            Tile("download", "Descargas", sub(index.filter { it.path.startsWith(dl.path) })) { goDir(dl, "Descargas") },
+            Tile("chart", "Análisis", "${used * 100 / tot}% utilizado") { showAnalysis() },
+            Tile("img", "Imágenes", sub(cat("img"))) { showCat("img", "Imágenes") },
+            Tile("aud", "Audio", sub(cat("aud"))) { showCat("aud", "Audio") },
+            Tile("vid", "Videos", sub(cat("vid"))) { showCat("vid", "Videos") },
+            Tile("doc", "Documentos", sub(cat("doc"))) { showCat("doc", "Documentos") },
+            Tile("app", "Aplicaciones", "${sizeStr(apps.sumOf { it.size })} (${apps.size})") { showApps() },
+            Tile("clock", "Nuevos archivos", sub(index.filter { it.lastModified() > week })) { showCat("new", "Nuevos archivos") },
+            Tile("cloud", "Nube", "${sp().getStringSet("clouds", emptySet())!!.size} cuentas") { showClouds() },
+            Tile("remote", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") },
+            Tile("pc", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
         )
         val g = GridLayout(this).apply { columnCount = 3; setPadding(dp(8), dp(12), dp(8), dp(12)) }
         tiles.forEach { t ->
@@ -237,7 +275,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(4), dp(10), dp(4), dp(10)); setOnClickListener { t.go() }
             }
-            v.addView(tv(t.e, 30f, pal.tx).apply { gravity = Gravity.CENTER; background = bg(pal.card, 20) }, dp(68), dp(68))
+            v.addView(iconTile(t.g, 68, 20), dp(68), dp(68))
             v.addView(tv(t.t, 14f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(6), 0, 0) })
             v.addView(tv(t.s, 11f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             g.addView(v, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0 })
@@ -308,8 +346,8 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(col, M, M)
         if (listOverride == null && stack.isNotEmpty()) {
-            val fab = tv("＋", 28f, Color.BLACK, true).apply {
-                gravity = Gravity.CENTER; background = bg(pal.ac, 30); setOnClickListener { fabMenu() }
+            val fab = glyph("plus", Color.BLACK, pal.ac).apply {
+                background = bg(pal.ac, 30); setPadding(dp(16), dp(16), dp(16), dp(16)); setOnClickListener { fabMenu() }
             }
             content.addView(fab, FrameLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END or Gravity.BOTTOM; setMargins(0, 0, dp(18), dp(18)) })
         }
@@ -323,7 +361,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
                 layoutParams = RecyclerView.LayoutParams(M, W)
             }
-            val ic = tv("", 22f, pal.tx).apply { gravity = Gravity.CENTER; background = bg(pal.card, 12) }
+            val ic = iconTile("file", 44)
             row.addView(ic, dp(44), dp(44))
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
             val a = tv("", 16f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
@@ -338,7 +376,7 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
             val n = d[pos]; val h = holder as VH
             h.a.text = n.name
-            h.ic.text = if (n.isDir) "📁" else icon(catOf(n.name))
+            applyTile(h.ic, if (n.isDir) "folder" else gname(n.name), 44)
             h.b.text = if (n.isDir) dateStr(n.time) else "${sizeStr(n.size)} · ${dateStr(n.time)}"
             val s = sel.contains(n.key)
             h.itemView.setBackgroundColor(if (s) (pal.ac and 0xFFFFFF) or 0x40000000 else Color.TRANSPARENT)
@@ -365,24 +403,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun selNodes() = cur.filter { sel.contains(it.key) }
 
-    private fun btn(label: String, go: () -> Unit) {
-        bottom.addView(tv(label, 12f, Color.WHITE).apply {
-            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); setOnClickListener { go() }
-        }, LinearLayout.LayoutParams(0, W, 1f))
+    private fun btn(g: String, label: String, go: () -> Unit) {
+        val v = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8)); setOnClickListener { go() }
+        }
+        v.addView(glyph(g, Color.WHITE, pal.bar), dp(22), dp(22))
+        v.addView(tv(label, 11f, Color.WHITE).apply { gravity = Gravity.CENTER; maxLines = 1 })
+        bottom.addView(v, LinearLayout.LayoutParams(0, W, 1f))
     }
 
     private fun refreshBottom() {
         bottom.removeAllViews()
         if (sel.isNotEmpty()) {
-            btn("📋\nCopiar") { doCopy(true) }
-            btn("✂️\nMover") { doCopy(false) }
-            btn("🗑️\nBorrar") { doDelete() }
-            if (sel.size == 1) btn("✏️\nNombre") { doRename() }
-            btn("⭐\nFavorito") { doFav() }
-            if (sel.size == 1) btn("📤\nEnviar") { doShare() }
+            btn("copy", "Copiar") { doCopy(true) }
+            btn("cut", "Mover") { doCopy(false) }
+            btn("trash", "Borrar") { doDelete() }
+            if (sel.size == 1) btn("edit", "Nombre") { doRename() }
+            btn("star", "Favorito") { doFav() }
+            if (sel.size == 1) btn("share", "Enviar") { doShare() }
         } else if (clip.isNotEmpty() && stack.isNotEmpty() && listOverride == null) {
-            btn("📥\nPegar aquí (${clip.size})") { doPaste() }
-            btn("✖️\nCancelar") { clip = emptyList(); refreshBottom() }
+            btn("check", "Pegar aquí (${clip.size})") { doPaste() }
+            btn("plus", "Cancelar") { clip = emptyList(); refreshBottom() }
         }
         bottom.visibility = if (bottom.childCount > 0) View.VISIBLE else View.GONE
     }
@@ -459,6 +500,16 @@ class MainActivity : AppCompatActivity() {
             val r = (sp().getString("recent", "") ?: "").split("\n").filter { it.isNotEmpty() && it != f.path }
             sp().edit().putString("recent", (listOf(f.path) + r).take(30).joinToString("\n")).apply()
         }
+        val c = catOf(n.name)
+        if (c == "aud" || c == "vid") {
+            val list = (if (cur.any { it.key == n.key }) cur else listOf(n)).filter { !it.isDir && catOf(it.name) == c }
+            val i = list.indexOfFirst { it.key == n.key }.coerceAtLeast(0)
+            startActivity(Intent(this, PlayerActivity::class.java)
+                .putExtra("uris", list.map { it.key }.toTypedArray())
+                .putExtra("names", list.map { it.name }.toTypedArray())
+                .putExtra("idx", i).putExtra("video", c == "vid"))
+            return
+        }
         val uri = n.file?.let { FileProvider.getUriForFile(this, "$packageName.provider", it) } ?: n.doc!!.uri
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(n.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try { startActivity(i) } catch (e: Exception) { toast("No hay ninguna app para abrir este archivo") }
@@ -481,6 +532,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- aplicaciones ----------
+    private fun showApps() {
+        mode = "apps"; sel.clear(); refreshBottom(); setBar("Aplicaciones"); content.removeAllViews()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(16)) }
+        col.addView(tv("Instaladas (${apps.size})", 14f, pal.ac, true).apply { setPadding(dp(16), dp(10), dp(16), dp(6)) })
+        apps.forEach { a ->
+            val lead = ImageView(this).apply { setImageDrawable(ico(a)) }
+            col.addView(drowV(lead, a.label, "${a.ver} · ${sizeStr(a.size)}", 44) { appDialog(a) })
+        }
+        val apks = index.filter { catOf(it.name) == "app" }
+        if (apks.isNotEmpty()) {
+            col.addView(tv("Archivos APK (${apks.size})", 14f, pal.ac, true).apply { setPadding(dp(16), dp(18), dp(16), dp(6)) })
+            apks.forEach { f -> col.addView(drowV(iconTile("app", 44), f.name, sizeStr(f.length()), 44) { open(Node(file = f)) }) }
+        }
+        content.addView(ScrollView(this).apply { addView(col) }, M, M)
+    }
+
+    private fun appDialog(a: AppInfo) {
+        choose(a.label, listOf("Abrir", "Información de la app", "Desinstalar", "Guardar copia del APK", "Compartir APK")) { i ->
+            when (i) {
+                0 -> packageManager.getLaunchIntentForPackage(a.pkg)?.let { startActivity(it) } ?: toast("Esta app no se puede abrir")
+                1 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.pkg}")))
+                2 -> startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.pkg}")))
+                3 -> pool.execute {
+                    try {
+                        val dir = File(root, "Download").apply { mkdirs() }
+                        val out = File(dir, "${a.label}_${a.ver}.apk")
+                        File(a.src).copyTo(out, true)
+                        ui.post { toast("Guardado en Descargas: ${out.name}") }
+                    } catch (e: Exception) { ui.post { toast("No se pudo copiar el APK") } }
+                }
+                else -> try {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.provider", File(a.src))
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir APK"))
+                } catch (e: Exception) { toast("No se pudo compartir el APK") }
+            }
+        }
+    }
+
     // ---------- nubes ----------
     private fun cloudLabel(u: String): String {
         val a = Uri.parse(u).authority ?: ""
@@ -488,6 +579,9 @@ class MainActivity : AppCompatActivity() {
             a.contains("google") -> "Google Drive"
             a.contains("dropbox") -> "Dropbox"
             a.contains("skydrive") || a.contains("onedrive") || a.contains("microsoft") -> "OneDrive"
+            a.contains("mega") -> "MEGA"
+            a.contains("box") -> "Box"
+            a.contains("pcloud") -> "pCloud"
             a.contains("externalstorage") -> "Almacenamiento externo"
             else -> DocumentFile.fromTreeUri(this, Uri.parse(u))?.name ?: "Nube"
         }
@@ -500,79 +594,206 @@ class MainActivity : AppCompatActivity() {
         showBrowse()
     }
 
+    private fun connect(name: String, pkg: String?) {
+        if (pkg != null && !installed(pkg)) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))) }
+            catch (e: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))) }
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Conectar $name")
+            .setMessage("En la pantalla siguiente abre el menú lateral del selector, elige \"$name\", entra en la carpeta que quieras (o la raíz) y pulsa \"Usar esta carpeta\".")
+            .setPositiveButton("Continuar") { _, _ -> pickTree.launch(null) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
     private fun showClouds() {
         mode = "cloud"; sel.clear(); refreshBottom(); setBar("Nube"); content.removeAllViews()
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
-        col.addView(tv("Conecta Google Drive, OneDrive, Dropbox y otras nubes que tengas instaladas en el teléfono. Para pasar archivos: ábrelos, selecciónalos, pulsa Copiar, ve al destino y pulsa Pegar.", 14f, pal.sub))
-        col.addView(tv("➕  Conectar una nube", 16f, Color.BLACK, true).apply {
-            gravity = Gravity.CENTER; setPadding(dp(16), dp(12), dp(16), dp(12)); background = bg(pal.ac, 24)
-            setOnClickListener { pickTree.launch(null) }
-        }, LinearLayout.LayoutParams(M, W).apply { setMargins(0, dp(16), 0, dp(16)) })
-        sp().getStringSet("clouds", emptySet())!!.forEach { u ->
-            col.addView(drow("☁️", cloudLabel(u), "Mantén pulsado para desconectar") { openCloud(u) }.apply {
-                setOnLongClickListener {
-                    AlertDialog.Builder(this@MainActivity).setTitle("¿Desconectar ${cloudLabel(u)}?")
-                        .setPositiveButton("Desconectar") { _, _ ->
-                            val s = sp().getStringSet("clouds", emptySet())!!.toMutableSet(); s.remove(u)
-                            sp().edit().putStringSet("clouds", s).apply(); showClouds(); buildDrawer()
-                        }.setNegativeButton("Cancelar", null).show()
-                    true
-                }
-            })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(24)) }
+        col.addView(tv("Para pasar archivos: abre una nube, selecciona, pulsa Copiar, ve al destino (dispositivo u otra nube) y pulsa Pegar.", 13f, pal.sub).apply { setPadding(dp(16), dp(8), dp(16), dp(8)) })
+        val conn = sp().getStringSet("clouds", emptySet())!!
+        if (conn.isNotEmpty()) {
+            col.addView(tv("Cuentas conectadas", 14f, pal.ac, true).apply { setPadding(dp(16), dp(10), dp(16), dp(4)) })
+            conn.forEach { u ->
+                col.addView(drowV(iconTile("cloud", 40), cloudLabel(u), "Mantén pulsado para desconectar", 40) { openCloud(u) }.apply {
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@MainActivity).setTitle("¿Desconectar ${cloudLabel(u)}?")
+                            .setPositiveButton("Desconectar") { _, _ ->
+                                val s = sp().getStringSet("clouds", emptySet())!!.toMutableSet(); s.remove(u)
+                                sp().edit().putStringSet("clouds", s).apply(); showClouds(); buildDrawer()
+                            }.setNegativeButton("Cancelar", null).show()
+                        true
+                    }
+                })
+            }
         }
+        col.addView(tv("Servicios", 14f, pal.ac, true).apply { setPadding(dp(16), dp(18), dp(16), dp(4)) })
+        PROV.forEach { (name, pkg) ->
+            val ok = installed(pkg)
+            col.addView(drowV(iconTile("cloud", 40), name, if (ok) "Instalada · toca para conectar" else "No instalada · toca para instalar", 40) { connect(name, pkg) })
+        }
+        col.addView(drowV(iconTile("other", 40), "Otra ubicación", "Cualquier proveedor de documentos del sistema", 40) { connect("otra ubicación", null) })
         content.addView(ScrollView(this).apply { addView(col) }, M, M)
     }
 
     // ---------- análisis ----------
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); background = bg(pal.card, 10)
+    }
+
+    private fun cardLp() = LinearLayout.LayoutParams(M, W).apply { setMargins(dp(10), dp(8), dp(10), 0) }
+
+    private fun hasUsage(): Boolean {
+        val o = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        return o.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun computeStats(): List<Pair<AppInfo, Long>> {
+        if (Build.VERSION.SDK_INT < 26) return emptyList()
+        val ss = getSystemService(StorageStatsManager::class.java)
+        return apps.mapNotNull { a ->
+            try {
+                val s = ss.queryStatsForPackage(StorageManager.UUID_DEFAULT, a.pkg, Process.myUserHandle())
+                a to (s.appBytes + s.dataBytes + s.cacheBytes)
+            } catch (e: Exception) { null }
+        }.sortedByDescending { it.second }
+    }
+
+    private fun findJunk(): List<File> {
+        val names = setOf(".thumbnails", "thumbnails", ".cache", "cache", ".tmp", "temp", "tmp")
+        val out = ArrayList<File>()
+        try {
+            root.walkTopDown().onEnter { it.name != "Android" && it.name != ".folio_trash" }.forEach {
+                if (it.isFile) {
+                    val e = it.extension.lowercase()
+                    if ((it.parentFile?.name ?: "").lowercase() in names || e == "tmp" || e == "temp" || e == "log") out.add(it)
+                }
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
     private fun showAnalysis() {
         mode = "analysis"; sel.clear(); refreshBottom(); setBar("Análisis de almacenamiento"); content.removeAllViews()
         val st = StatFs(root.path)
         val tot = st.totalBytes.coerceAtLeast(1)
-        val used = tot - st.availableBytes
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
-        col.addView(tv("${sizeStr(used)} de ${sizeStr(tot)} (${used * 100 / tot}%)", 20f, pal.tx, true))
-        val cats = listOf("img" to "Imágenes", "aud" to "Audio", "vid" to "Videos", "doc" to "Documentos", "app" to "Aplicaciones")
-        val sums = cats.map { c -> index.filter { catOf(it.name) == c.first }.sumOf { it.length() } }
-        val other = (used - sums.sum()).coerceAtLeast(0)
-        val bar = LinearLayout(this).apply { background = bg(pal.card, 8) }
-        (sums + other).forEachIndexed { i, v ->
-            bar.addView(View(this).apply { setBackgroundColor(Color.parseColor(COL[i])) }, LinearLayout.LayoutParams(0, dp(18), v.toFloat().coerceAtLeast(1f)))
+        val free = st.availableBytes
+        val used = tot - free
+        val pct = (used * 100 / tot).toInt()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(16)) }
+
+        // Tarjeta 1: almacenamiento
+        val c1 = card()
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(tv("Almacenamiento", 20f, pal.tx, true), LinearLayout.LayoutParams(0, W, 1f))
+        head.addView(tv("${sizeStr(free)} disponible", 15f, pal.ac))
+        c1.addView(head)
+        c1.addView(tv("$pct%", 40f, pal.tx, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(M, W).apply { setMargins(0, dp(10), 0, dp(6)) })
+        c1.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = pct; progressTintList = ColorStateList.valueOf(pal.ac); progressBackgroundTintList = ColorStateList.valueOf(pal.bg)
+        }, LinearLayout.LayoutParams(M, dp(8)).apply { setMargins(0, 0, 0, dp(14)) })
+        val keys = listOf("img", "aud", "vid", "doc", "arc", "other")
+        val sums = keys.take(5).map { k -> index.filter { catOf(it.name) == k }.sumOf { it.length() } }
+        val all = sums + (used - sums.sum()).coerceAtLeast(0)
+        for (r in 0 until 3) {
+            val row = LinearLayout(this).apply { setPadding(0, dp(6), 0, dp(6)) }
+            for (k in 0..1) {
+                val i = r * 2 + k
+                val cell = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, dp(8), 0) }
+                cell.addView(glyph(keys[i], Color.parseColor(CATCOL[keys[i]]!!), pal.card), dp(22), dp(22))
+                cell.addView(tv("  ${CATNAME[keys[i]]}", 15f, pal.tx).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, W, 1f))
+                cell.addView(tv(sizeStr(all[i]), 13f, pal.sub))
+                row.addView(cell, LinearLayout.LayoutParams(0, W, 1f))
+            }
+            c1.addView(row)
         }
-        col.addView(bar, LinearLayout.LayoutParams(M, dp(18)).apply { setMargins(0, dp(14), 0, dp(10)) })
-        (cats.map { it.second } + "Otros").forEachIndexed { i, n ->
-            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
-            r.addView(View(this).apply { background = bg(Color.parseColor(COL[i]), 11) }, dp(14), dp(14))
-            r.addView(tv("  $n", 15f, pal.tx), LinearLayout.LayoutParams(0, W, 1f))
-            r.addView(tv(sizeStr((sums + other)[i]), 15f, pal.sub))
-            col.addView(r)
+        c1.addView(tv(if (anaMore) "VER MENOS" else "VER MÁS", 14f, pal.tx, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(4)); setOnClickListener { anaMore = !anaMore; showAnalysis() }
+        }, M, W)
+        if (anaMore) index.sortedByDescending { it.length() }.take(10).forEach { f ->
+            c1.addView(drowV(iconTile(gname(f.name), 36), f.name, sizeStr(f.length()), 36) { open(Node(file = f)) })
         }
-        col.addView(tv("Archivos más grandes", 16f, pal.ac, true).apply { setPadding(0, dp(18), 0, dp(6)) })
-        index.sortedByDescending { it.length() }.take(10).forEach { f ->
-            col.addView(drow(icon(catOf(f.name)), f.name, sizeStr(f.length())) { open(Node(file = f)) })
+        col.addView(c1, cardLp())
+
+        // Tarjeta 2: aplicaciones
+        val c2 = card()
+        c2.addView(tv("Aplicaciones", 20f, pal.tx, true))
+        c2.addView(tv("${apps.size} instaladas · ${sizeStr(apps.sumOf { it.size })} en APK", 14f, pal.sub).apply { setPadding(0, dp(8), 0, dp(8)) })
+        if (hasUsage()) {
+            val s2 = appStats
+            if (s2 == null) {
+                c2.addView(tv("Calculando…", 14f, pal.sub))
+                if (!statsBusy) {
+                    statsBusy = true
+                    pool.execute { val r = computeStats(); ui.post { appStats = r; statsBusy = false; if (mode == "analysis") showAnalysis() } }
+                }
+            } else {
+                c2.addView(tv("Total con datos y caché: ${sizeStr(s2.sumOf { it.second })}", 14f, pal.ac, true).apply { setPadding(0, 0, 0, dp(6)) })
+                s2.take(8).forEach { (a, sz) ->
+                    c2.addView(drowV(ImageView(this).apply { setImageDrawable(ico(a)) }, a.label, sizeStr(sz), 36) { appDialog(a) })
+                }
+            }
+        } else {
+            c2.addView(tv("Permite el acceso de uso para ver cuánto espacio ocupa cada aplicación.", 14f, pal.sub))
+            c2.addView(tv("PERMITIR ACCESO AL USO", 14f, pal.tx, true).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(4))
+                setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            }, M, W)
         }
+        c2.addView(tv("VER TODAS", 14f, pal.tx, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(4)); setOnClickListener { showApps() }
+        }, M, W)
+        col.addView(c2, cardLp())
+
+        // Tarjeta 3: caché
+        val c3 = card()
+        c3.addView(tv("Archivos caché", 20f, pal.tx, true))
+        c3.addView(tv("Archivos temporales, miniaturas y registros guardados en tu almacenamiento.", 14f, pal.sub).apply { setPadding(0, dp(8), 0, dp(8)) })
+        val jt = tv("Calculando…", 15f, pal.ac, true)
+        c3.addView(jt)
+        fun fill(l: List<File>) { jt.text = "${sizeStr(l.sumOf { it.length() })} · ${l.size} archivos" }
+        val cached = junk
+        if (cached != null) fill(cached) else pool.execute { val l = findJunk(); ui.post { junk = l; fill(l) } }
+        c3.addView(tv("BORRAR", 14f, pal.ac, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(4))
+            setOnClickListener {
+                val l = junk ?: return@setOnClickListener
+                AlertDialog.Builder(this@MainActivity).setTitle("¿Borrar ${l.size} archivos temporales?")
+                    .setPositiveButton("Borrar") { _, _ ->
+                        pool.execute {
+                            l.forEach { try { it.delete() } catch (e: Exception) { } }
+                            ui.post { junk = null; toast("Caché eliminada"); showAnalysis() }
+                        }
+                    }.setNegativeButton("Cancelar", null).show()
+            }
+        }, M, W)
+        col.addView(c3, cardLp())
         content.addView(ScrollView(this).apply { addView(col) }, M, M)
     }
 
     // ---------- menú lateral ----------
-    private fun drow(e: String, t: String, s: String?, go: () -> Unit): LinearLayout {
-        val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12)); setOnClickListener { go() } }
-        r.addView(tv(e, 24f, pal.tx))
+    private fun drowV(lead: View, t: String, s: String?, size: Int = 26, go: () -> Unit): LinearLayout {
+        val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10)); setOnClickListener { go() } }
+        r.addView(lead, dp(size), dp(size))
         val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
         c.addView(tv(t, 16f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-        if (s != null) c.addView(tv(s, 12f, pal.sub))
-        r.addView(c)
+        if (s != null) c.addView(tv(s, 12f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        r.addView(c, LinearLayout.LayoutParams(0, W, 1f))
         return r
     }
+
+    private fun drow(g: String, t: String, s: String?, go: () -> Unit) = drowV(glyph(g, pal.ac, pal.bg), t, s, 26, go)
 
     private fun buildDrawer() {
         drawerPanel.removeAllViews()
         val tabs = LinearLayout(this)
-        listOf("📁", "⭐", "🕒").forEachIndexed { i, e ->
-            tabs.addView(tv(e, 22f, pal.tx).apply {
+        listOf("folder", "star", "clock").forEachIndexed { i, g ->
+            val cell = LinearLayout(this).apply {
                 gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(12))
                 setBackgroundColor(if (i == drawerTab) (pal.ac and 0xFFFFFF) or 0x40000000 else Color.TRANSPARENT)
                 setOnClickListener { drawerTab = i; buildDrawer() }
-            }, LinearLayout.LayoutParams(0, W, 1f))
+            }
+            cell.addView(glyph(g, if (i == drawerTab) pal.ac else pal.sub, pal.bg), dp(24), dp(24))
+            tabs.addView(cell, LinearLayout.LayoutParams(0, W, 1f))
         }
         drawerPanel.addView(tabs)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -581,29 +802,30 @@ class MainActivity : AppCompatActivity() {
                 val st = StatFs(root.path)
                 val tot = st.totalBytes.coerceAtLeast(1)
                 val pct = ((tot - st.availableBytes) * 100 / tot).toInt()
-                col.addView(drow("🏠", "Inicio", null) { drawer.closeDrawers(); showHome() })
-                col.addView(drow("💾", "Almacenamiento principal", "$pct% utilizado") { goDir(root, "Almacenamiento") })
+                col.addView(drow("home", "Inicio", null) { drawer.closeDrawers(); showHome() })
+                col.addView(drow("storage", "Almacenamiento principal", "$pct% utilizado") { goDir(root, "Almacenamiento") })
                 col.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                     max = 100; progress = pct; progressTintList = ColorStateList.valueOf(pal.ac)
                 }, LinearLayout.LayoutParams(M, dp(6)).apply { setMargins(dp(16), 0, dp(16), dp(8)) })
                 val tsize = trash().walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                col.addView(drow("🗑️", "Papelera de reciclaje", sizeStr(tsize)) { goDir(trash(), "Papelera") })
-                col.addView(drow("⬇️", "Descargas", null) { goDir(File(root, "Download"), "Descargas") })
-                col.addView(drow("🎵", "Música", "/Music") { goDir(File(root, "Music"), "Música") })
-                sp().getStringSet("clouds", emptySet())!!.forEach { u -> col.addView(drow("☁️", cloudLabel(u), null) { openCloud(u) }) }
-                col.addView(drow("➕", "Conectar nube", null) { drawer.closeDrawers(); pickTree.launch(null) })
+                col.addView(drow("trash", "Papelera de reciclaje", sizeStr(tsize)) { goDir(trash(), "Papelera") })
+                col.addView(drow("download", "Descargas", null) { goDir(File(root, "Download"), "Descargas") })
+                col.addView(drow("aud", "Música", "/Music") { goDir(File(root, "Music"), "Música") })
+                col.addView(drow("app", "Aplicaciones", "${apps.size} instaladas") { drawer.closeDrawers(); showApps() })
+                sp().getStringSet("clouds", emptySet())!!.forEach { u -> col.addView(drow("cloud", cloudLabel(u), null) { openCloud(u) }) }
+                col.addView(drow("plus", "Conectar nube", null) { drawer.closeDrawers(); showClouds() })
             }
             1 -> sp().getStringSet("favs", emptySet())!!.map { File(it) }.filter { it.exists() }.forEach { f ->
-                col.addView(drow(if (f.isDirectory) "📁" else icon(catOf(f.name)), f.name, f.parent) {
+                col.addView(drowV(iconTile(if (f.isDirectory) "folder" else gname(f.name), 36), f.name, f.parent, 36) {
                     if (f.isDirectory) goDir(f, f.name) else { drawer.closeDrawers(); open(Node(file = f)) }
                 })
             }
             else -> (sp().getString("recent", "") ?: "").split("\n").filter { it.isNotEmpty() }.map { File(it) }.filter { it.exists() }.forEach { f ->
-                col.addView(drow(icon(catOf(f.name)), f.name, f.parent) { drawer.closeDrawers(); open(Node(file = f)) })
+                col.addView(drowV(iconTile(gname(f.name), 36), f.name, f.parent, 36) { drawer.closeDrawers(); open(Node(file = f)) })
             }
         }
         drawerPanel.addView(ScrollView(this).apply { addView(col) }, LinearLayout.LayoutParams(M, 0, 1f))
-        drawerPanel.addView(drow("⚙️", "Ajustes", null) { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) })
+        drawerPanel.addView(drow("gear", "Ajustes", null) { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) })
     }
 
     // ---------- menú superior ----------

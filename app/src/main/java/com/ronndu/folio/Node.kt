@@ -18,6 +18,7 @@ fun catOf(name: String): String = when (name.substringAfterLast('.', "").lowerca
     "mp4", "mkv", "avi", "mov", "webm", "3gp" -> "vid"
     "pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "md", "odt", "rtf" -> "doc"
     "apk" -> "app"
+    "zip", "rar", "7z", "tar", "gz" -> "arc"
     else -> ""
 }
 
