@@ -28,3 +28,9 @@ Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc.
 - Vistas: lista, cuadrícula y detalles (menú ⋮ → Vista).
 - Visor de imágenes propio con zoom, arrastre y deslizar para cambiar de foto.
 - Orden de archivos y de aplicaciones (nombre, tamaño, fechas, tipo).
+
+## Última versión
+- Panel "Vista y orden" (icono de ajustes en la barra): lista, cuadrícula, detalles, miniaturas pequeñas/grandes, ocultar nombres, agrupar por fecha o tipo, orden y "Aplicar a todas las carpetas".
+- Migas de pan clicables (Inicio › Android › data).
+- Android/data y Android/obb: acceso por permiso del sistema en Android 11 y 12. En Android 13 o superior el sistema lo bloquea para todas las apps.
+- Iconos premium con degradado, brillo, relieve y sombra de color.

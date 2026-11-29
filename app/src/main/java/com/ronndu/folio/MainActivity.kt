@@ -1,6 +1,8 @@
 package com.ronndu.folio
 
 import android.Manifest
+import android.app.Dialog
+import java.util.Calendar
 import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
 import android.content.Context
@@ -10,6 +12,7 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -28,8 +31,12 @@ import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.Window
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.RadioButton
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -64,6 +71,17 @@ private val PROV = listOf(
     Pair("pCloud", "com.pcloud.pcloud")
 )
 
+class Row(val node: Node?, val header: String?)
+class Cfg(var view: Int = 0, var large: Boolean = false, var hide: Boolean = false, var sort: Int = 0, var group: Int = 0) {
+    fun enc() = "$view,${if (large) 1 else 0},${if (hide) 1 else 0},$sort,$group"
+    companion object {
+        fun dec(s: String?): Cfg? {
+            val p = s?.split(",") ?: return null
+            if (p.size < 5) return null
+            return try { Cfg(p[0].toInt(), p[1] == "1", p[2] == "1", p[3].toInt(), p[4].toInt()) } catch (e: Exception) { null }
+        }
+    }
+}
 class Tile(val g: String, val t: String, val s: String, val go: () -> Unit)
 class VH(v: View, val ic: ImageView, val a: TextView, val b: TextView, val ck: TextView) : RecyclerView.ViewHolder(v)
 class AppInfo(val label: String, val pkg: String, val size: Long, val ver: String, val icon: Drawable, val src: String, val inst: Long, val upd: Long)
@@ -98,6 +116,7 @@ class MainActivity : AppCompatActivity() {
     private var appStats: List<Pair<AppInfo, Long>>? = null
     private var statsBusy = false
     private var junk: List<File>? = null
+    private var denied = false
 
     private val pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
         if (u != null) {
@@ -107,6 +126,19 @@ class MainActivity : AppCompatActivity() {
             sp().edit().putStringSet("clouds", s).apply()
             toast("Nube conectada")
             showClouds(); buildDrawer()
+        }
+    }
+
+    private val pickRestricted = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
+        if (u != null) {
+            val s = u.toString()
+            val k = when { s.endsWith("Android%2Fdata") -> "data"; s.endsWith("Android%2Fobb") -> "obb"; else -> null }
+            if (k == null) toast("Elige exactamente la carpeta Android/data (o Android/obb)")
+            else {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                sp().edit().putString("tree_$k", s).apply()
+                enterRestricted(k)
+            }
         }
     }
 
@@ -272,13 +304,13 @@ class MainActivity : AppCompatActivity() {
             Tile("remote", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") },
             Tile("pc", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
         )
-        val g = GridLayout(this).apply { columnCount = 3; setPadding(dp(8), dp(12), dp(8), dp(12)) }
+        val g = GridLayout(this).apply { columnCount = 3; setPadding(dp(8), dp(12), dp(8), dp(12)); clipChildren = false; clipToPadding = false }
         tiles.forEach { t ->
             val v = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(10), dp(4), dp(10)); setOnClickListener { t.go() }
+                setPadding(dp(4), dp(10), dp(4), dp(10)); clipChildren = false; clipToPadding = false; setOnClickListener { t.go() }
             }
-            v.addView(iconTile(t.g, 68, 20), dp(68), dp(68))
+            v.addView(iconTile(t.g, 72, 22, true), dp(72), dp(72))
             v.addView(tv(t.t, 14f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(6), 0, 0) })
             v.addView(tv(t.s, 11f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             g.addView(v, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0 })
@@ -302,23 +334,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- explorador ----------
-    private fun sorted(l: List<Node>): List<Node> {
-        val cmp: Comparator<Node> = when (sp().getInt("sort", 0)) {
+    private val sortLabels = listOf("Nombre (A-Z)", "Nombre (Z-A)", "Fecha (recientes primero)", "Fecha (antiguos primero)",
+        "Tamaño (mayor primero)", "Tamaño (menor primero)", "Tipo (A-Z)", "Tipo (Z-A)")
+
+    private fun vkey(): String = if (listOverride != null) "cat:$barTitle" else (stack.lastOrNull()?.key ?: barTitle)
+
+    private fun cfg(): Cfg = Cfg.dec(sp().getString("v:" + vkey(), null)) ?: Cfg.dec(sp().getString("v:*", null)) ?: Cfg()
+
+    private fun sorted(l: List<Node>, c: Cfg): List<Node> {
+        val cmp: Comparator<Node> = when (c.sort) {
             1 -> compareByDescending<Node> { it.name.lowercase() }
             2 -> compareByDescending<Node> { it.time }
             3 -> compareBy<Node> { it.time }
             4 -> compareByDescending<Node> { it.size }
             5 -> compareBy<Node> { it.size }
             6 -> compareBy<Node> { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.name.lowercase() }
+            7 -> compareByDescending<Node> { it.name.substringAfterLast('.', "").lowercase() }.thenByDescending { it.name.lowercase() }
             else -> compareBy<Node> { it.name.lowercase() }
         }
         return l.sortedWith(compareByDescending<Node> { it.isDir }.then(cmp))
-    }
-
-    private fun fileSortDialog() {
-        choose("Ordenar por", listOf("Nombre (A-Z)", "Nombre (Z-A)", "Fecha (recientes primero)", "Fecha (antiguos primero)", "Tamaño (mayor primero)", "Tamaño (menor primero)", "Tipo")) { i ->
-            sp().edit().putInt("sort", i).apply(); if (mode == "browse") showBrowse()
-        }
     }
 
     private fun appSortDialog() {
@@ -333,36 +367,98 @@ class MainActivity : AppCompatActivity() {
         val st = stack.lastOrNull()
         val ov = listOverride
         val hidden = sp().getBoolean("showHidden", false)
+        val c = cfg()
         setBar(if (sel.isEmpty()) barTitle else "${sel.size} seleccionados")
         refreshBottom()
         content.removeAllViews()
-        content.addView(tv("Cargando…", 15f, pal.sub).apply { gravity = Gravity.CENTER }, M, M)
+        content.addView(tv("Cargando…", 15f, pal.sub).apply { gravity = Gravity.CENTER }, M, W)
         pool.execute {
-            val l = (ov ?: st?.children() ?: emptyList()).filter { hidden || !it.name.startsWith(".") }
-            val s = sorted(l)
-            ui.post { if (g == gen) { cur = s; drawList() } }
+            val kids: List<Node>? = ov ?: st?.childrenOrNull()
+            val l = (kids ?: emptyList()).filter { hidden || !it.name.startsWith(".") }
+            val s = sorted(l, c)
+            val dn = kids == null && st?.file != null
+            ui.post { if (g == gen) { cur = s; denied = dn; drawList() } }
         }
     }
 
-    private fun pathText(): String {
-        if (listOverride != null || stack.isEmpty()) return ""
-        val f = stack.first().file
-        return if (f != null) (stack.last().file?.path ?: "").removePrefix(root.path).ifEmpty { "/" }
-        else stack.joinToString(" › ") { it.name }
+    private fun dateGroup(ms: Long): Pair<Int, String> {
+        val now = Calendar.getInstance()
+        val tc = Calendar.getInstance()
+        tc.set(Calendar.HOUR_OF_DAY, 0); tc.set(Calendar.MINUTE, 0); tc.set(Calendar.SECOND, 0); tc.set(Calendar.MILLISECOND, 0)
+        val today = tc.timeInMillis
+        val d = Calendar.getInstance().apply { timeInMillis = ms }
+        val sameYear = d.get(Calendar.YEAR) == now.get(Calendar.YEAR)
+        return when {
+            ms >= today -> 0 to "Hoy"
+            ms >= today - 86400000L -> 1 to "Ayer"
+            ms >= today - 6 * 86400000L -> 2 to "Esta semana"
+            sameYear && d.get(Calendar.MONTH) == now.get(Calendar.MONTH) -> 3 to "Este mes"
+            sameYear -> 4 to "Este año"
+            else -> (10 + (9999 - d.get(Calendar.YEAR))) to d.get(Calendar.YEAR).toString()
+        }
+    }
+
+    private fun typeGroup(n: Node): Pair<Int, String> =
+        if (n.isDir) 0 to "Carpetas" else when (catOf(n.name)) {
+            "img" -> 1 to "Imágenes"; "aud" -> 2 to "Audio"; "vid" -> 3 to "Videos"; "doc" -> 4 to "Documentos"
+            "app" -> 5 to "Aplicaciones"; "arc" -> 6 to "Comprimidos"; else -> 7 to "Otros"
+        }
+
+    private fun buildRows(shown: List<Node>, c: Cfg): List<Row> {
+        if (c.group == 0) return shown.map { Row(it, null) }
+        val m = java.util.TreeMap<Int, Pair<String, MutableList<Node>>>()
+        shown.forEach { n ->
+            val (w, name) = if (c.group == 1) dateGroup(n.time) else typeGroup(n)
+            m.getOrPut(w) { Pair(name, ArrayList<Node>()) }.second.add(n)
+        }
+        val out = ArrayList<Row>()
+        val entries = if (c.group == 1 && c.sort == 3) m.descendingMap().values else m.values
+        entries.forEach { (name, l) ->
+            out.add(Row(null, "$name (${l.size})"))
+            l.forEach { out.add(Row(it, null)) }
+        }
+        return out
+    }
+
+    private fun crumbs(): View {
+        val sv = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        val home = glyph("home", pal.ac, pal.bg).apply { setOnClickListener { showHome() } }
+        row.addView(home, dp(26), dp(26))
+        stack.forEachIndexed { i, n ->
+            row.addView(tv("  ›  ", 16f, pal.sub))
+            val last = i == stack.lastIndex
+            row.addView(tv(if (i == 0) barTitle else n.name, 14f, if (last) pal.tx else pal.ac, last).apply {
+                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener {
+                    if (!last) { while (stack.size > i + 1) stack.removeAt(stack.size - 1); filter = ""; showBrowse() }
+                }
+            })
+        }
+        sv.addView(row)
+        return sv
     }
 
     private fun drawList() {
         content.removeAllViews()
+        val c = cfg()
         val shown = if (filter.isBlank()) cur else cur.filter { it.name.contains(filter, true) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv(pathText(), 12f, pal.sub).apply { setPadding(dp(14), dp(8), dp(14), dp(4)) })
+        if (listOverride == null && stack.isNotEmpty()) col.addView(crumbs())
+        else col.addView(tv("${shown.size} elementos", 12f, pal.sub).apply { setPadding(dp(14), dp(8), dp(14), dp(4)) })
         if (shown.isEmpty()) {
-            col.addView(tv("No hay archivos aquí", 15f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(60), 0, 0) }, M, W)
+            val msg = if (denied) "Android protege esta carpeta y no permite mostrar su contenido." else "No hay archivos aquí"
+            col.addView(tv(msg, 15f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(dp(24), dp(60), dp(24), 0) }, M, W)
         } else {
-            val vm = sp().getInt("view", 0)
+            val rows = buildRows(shown, c)
+            val span = if (c.large) 3 else 4
             val r = RecyclerView(this).apply {
-                layoutManager = if (vm == 1) GridLayoutManager(this@MainActivity, 3) else LinearLayoutManager(this@MainActivity)
-                adapter = Adp(shown, vm)
+                layoutManager = if (c.view == 1) GridLayoutManager(this@MainActivity, span).apply {
+                    spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                        override fun getSpanSize(p: Int): Int = if (rows[p].header != null) span else 1
+                    }
+                } else LinearLayoutManager(this@MainActivity)
+                adapter = Adp(rows, c)
                 clipToPadding = false; setPadding(0, 0, 0, dp(80))
             }
             rv = r
@@ -378,28 +474,39 @@ class MainActivity : AppCompatActivity() {
         refreshBottom()
     }
 
-    inner class Adp(val d: List<Node>, val vm: Int) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    inner class Adp(val d: List<Row>, val c: Cfg) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private val vm = c.view
         override fun getItemCount() = d.size
+        override fun getItemViewType(p: Int) = if (d[p].header != null) 0 else 1
+
         override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
             val ctx = this@MainActivity
+            if (t == 0) {
+                val h = tv("", 13f, pal.ac, true).apply { setPadding(dp(16), dp(14), dp(16), dp(6)); layoutParams = RecyclerView.LayoutParams(M, W) }
+                return object : RecyclerView.ViewHolder(h) {}
+            }
             if (vm == 1) {
-                val w = resources.displayMetrics.widthPixels / 3 - dp(12)
+                val span = if (c.large) 3 else 4
+                val w = resources.displayMetrics.widthPixels / span - dp(8)
                 val ic = iconTile("file", 80, 14)
-                val a = tv("", 12f, pal.tx).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, 0) }
-                val b = tv("", 10f, pal.sub).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                val a = tv("", if (c.large) 12f else 11f, pal.tx).apply {
+                    maxLines = 2; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, 0)
+                    visibility = if (c.hide) View.GONE else View.VISIBLE
+                }
+                val b = tv("", 10f, pal.sub).apply { gravity = Gravity.CENTER_HORIZONTAL; visibility = if (c.hide) View.GONE else View.VISIBLE }
                 val ck = tv("", 18f, pal.ac)
-                val inner = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(6), dp(6), dp(6)) }
+                val inner = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
                 inner.addView(ic, w, w); inner.addView(a, M, W); inner.addView(b, M, W)
                 val fl = FrameLayout(ctx).apply { layoutParams = RecyclerView.LayoutParams(M, W) }
                 fl.addView(inner, M, W)
-                fl.addView(ck, FrameLayout.LayoutParams(W, W, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(10), dp(12), 0) })
+                fl.addView(ck, FrameLayout.LayoutParams(W, W, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(8), dp(10), 0) })
                 return VH(fl, ic, a, b, ck)
             }
             val big = vm == 2
-            val sz = if (big) 64 else 44
+            val sz = if (big) (if (c.large) 84 else 64) else (if (c.large) 60 else 44)
             val row = LinearLayout(ctx).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(if (big) 12 else 10), dp(14), dp(if (big) 12 else 10))
+                setPadding(dp(14), dp(if (big) 12 else 8), dp(14), dp(if (big) 12 else 8))
                 layoutParams = RecyclerView.LayoutParams(M, W)
             }
             val ic = iconTile("file", sz)
@@ -415,14 +522,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
-            val n = d[pos]; val h = holder as VH
+            val row = d[pos]
+            if (row.header != null) { (holder.itemView as TextView).text = row.header; return }
+            val n = row.node!!
+            val h = holder as VH
             val tile = if (n.isDir) "folder" else gname(n.name)
             h.a.text = n.name
-            when (vm) {
-                1 -> applyTile(h.ic, tile, 80, 14)
-                2 -> applyTile(h.ic, tile, 64, 16)
-                else -> applyTile(h.ic, tile, 44, 11)
-            }
+            applyTile(h.ic, tile, 44, if (vm == 1) 12 else if (vm == 2) 16 else 11)
             val ext = n.name.substringAfterLast('.', "").uppercase()
             h.b.text = when (vm) {
                 1 -> if (n.isDir) "Carpeta" else sizeStr(n.size)
@@ -436,9 +542,9 @@ class MainActivity : AppCompatActivity() {
             }
             val key = n.key
             h.ic.tag = key
-            val c = catOf(n.name)
-            if (!n.isDir && (c == "img" || c == "vid" || c == "aud" || c == "app")) {
-                val px = if (vm == 0) 160 else 320
+            val cat = catOf(n.name)
+            if (!n.isDir && (cat == "img" || cat == "vid" || cat == "aud" || cat == "app")) {
+                val px = if (vm == 0 && !c.large) 160 else 320
                 val cached = Thumbs.peek(n, px)
                 if (cached != null) setThumb(h.ic, cached)
                 else Thumbs.load(this@MainActivity, n, px) { bmp -> if (bmp != null && h.ic.tag == key) setThumb(h.ic, bmp) }
@@ -451,10 +557,105 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- carpetas protegidas (Android/data, Android/obb) ----------
+    private fun restrictedKey(f: File): String? = when (f.path) {
+        File(root, "Android/data").path -> "data"
+        File(root, "Android/obb").path -> "obb"
+        else -> null
+    }
+
+    private fun enterRestricted(k: String) {
+        val u = sp().getString("tree_$k", null)
+        val ok = u != null && contentResolver.persistedUriPermissions.any { it.uri.toString() == u && it.isReadPermission }
+        if (ok) {
+            val d = DocumentFile.fromTreeUri(this, Uri.parse(u))
+            if (d != null) { stack.add(Node(doc = d)); listOverride = null; filter = ""; showBrowse(); return }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            AlertDialog.Builder(this).setTitle("Carpeta protegida")
+                .setMessage("Desde Android 13 el sistema bloquea el acceso a Android/data y Android/obb para todas las aplicaciones. No es una limitación de Folio.")
+                .setPositiveButton("Entendido", null).show()
+        } else {
+            AlertDialog.Builder(this).setTitle("Permiso necesario")
+                .setMessage("Android protege esta carpeta. En la pantalla siguiente pulsa \"Usar esta carpeta\" y luego \"Permitir\" para que Folio pueda abrirla.")
+                .setPositiveButton("Continuar") { _, _ ->
+                    pickRestricted.launch(Uri.parse("content://com.android.externalstorage.documents/document/primary%3AAndroid%2F$k"))
+                }
+                .setNegativeButton("Cancelar", null).show()
+        }
+    }
+
+    // ---------- panel Vista y orden ----------
+    private fun showViewPanel() {
+        val k = vkey()
+        var applyAll = !sp().contains("v:$k")
+        val c = cfg()
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val rad = dp(18).toFloat()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(12))
+            background = GradientDrawable().apply { setColor(pal.card); cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f) }
+        }
+        fun save(resort: Boolean) {
+            val e = sp().edit()
+            if (applyAll) { e.putString("v:*", c.enc()); e.remove("v:$k") } else e.putString("v:$k", c.enc())
+            e.apply()
+            if (resort) showBrowse() else drawList()
+        }
+        lateinit var build: () -> Unit
+        fun head(t: String) = col.addView(tv(t, 14f, pal.ac, true).apply { setPadding(dp(16), dp(14), dp(16), dp(6)) })
+        fun check(t: String, v: Boolean, on: (Boolean) -> Unit) {
+            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10)) }
+            val cb = CheckBox(this).apply { isChecked = v; buttonTintList = ColorStateList.valueOf(pal.ac); setOnCheckedChangeListener { _, b -> on(b) } }
+            r.addView(tv(t, 16f, pal.tx), LinearLayout.LayoutParams(0, W, 1f)); r.addView(cb)
+            r.setOnClickListener { cb.toggle() }
+            col.addView(r)
+        }
+        fun radios(items: List<Pair<View, Int>>, selected: Int, on: (Int) -> Unit) {
+            val r = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
+            items.forEachIndexed { i, lead ->
+                val cell = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)); setOnClickListener { on(i) } }
+                cell.addView(RadioButton(this).apply { isChecked = i == selected; buttonTintList = ColorStateList.valueOf(pal.ac); isClickable = false })
+                if (lead.second > 0) cell.addView(lead.first, dp(lead.second), dp(lead.second)) else cell.addView(lead.first)
+                r.addView(cell, LinearLayout.LayoutParams(0, W, 1f))
+            }
+            col.addView(r)
+        }
+        build = {
+            col.removeAllViews()
+            check("Aplicar a todas las carpetas", applyAll) { applyAll = it; save(false) }
+            head("Ver")
+            radios(listOf(glyph("list", pal.tx, pal.card) to 28, glyph("grid", pal.tx, pal.card) to 28, glyph("details", pal.tx, pal.card) to 28), c.view) { c.view = it; save(false); build() }
+            radios(listOf(glyph("img", pal.tx, pal.card) to 20, glyph("img", pal.tx, pal.card) to 30), if (c.large) 1 else 0) { c.large = it == 1; save(false); build() }
+            check("Ocultar nombre de archivo (cuadrícula)", c.hide) { c.hide = it; save(false) }
+            head("Agrupar por")
+            radios(listOf(tv("Ninguno", 15f, pal.tx) to -1, tv("Fecha", 15f, pal.tx) to -1, tv("Tipo", 15f, pal.tx) to -1), c.group) { c.group = it; save(false); build() }
+            head("Ordenar")
+            col.addView(tv(sortLabels[c.sort.coerceIn(0, 7)] + "  ▾", 17f, pal.tx).apply {
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                setOnClickListener { choose("Ordenar por", sortLabels) { i -> c.sort = i; save(true); build() } }
+            })
+            head("Otros")
+            check("Mostrar archivos ocultos", sp().getBoolean("showHidden", false)) { sp().edit().putBoolean("showHidden", it).apply(); showBrowse() }
+        }
+        build()
+        dlg.setContentView(ScrollView(this).apply { addView(col) })
+        dlg.window?.apply {
+            setLayout(M, W); setGravity(Gravity.BOTTOM)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setDimAmount(.45f)
+        }
+        dlg.show()
+    }
+
     private fun click(n: Node) {
         when {
             sel.isNotEmpty() -> toggleSel(n)
-            n.isDir -> { stack.add(n); listOverride = null; filter = ""; showBrowse() }
+            n.isDir -> {
+                val f = n.file
+                val rk = if (f != null) restrictedKey(f) else null
+                if (rk != null) enterRestricted(rk) else { stack.add(n); listOverride = null; filter = ""; showBrowse() }
+            }
             else -> open(n)
         }
     }
@@ -910,7 +1111,9 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- menú superior ----------
     override fun onCreateOptionsMenu(m: Menu): Boolean {
-        listOf("Buscar", "Ordenar", "Vista", "Seleccionar todo", "Ajustes", "Acerca de Folio").forEachIndexed { i, t -> m.add(0, i, i, t) }
+        m.add(0, 0, 0, "Buscar").apply { icon = glyphIcon("search", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
+        m.add(0, 1, 1, "Vista y orden").apply { icon = glyphIcon("tune", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
+        listOf("Seleccionar todo", "Ajustes", "Acerca de Folio").forEachIndexed { i, t -> m.add(0, 2 + i, 2 + i, t) }
         return true
     }
 
@@ -918,11 +1121,10 @@ class MainActivity : AppCompatActivity() {
         if (toggle.onOptionsItemSelected(mi)) return true
         when (mi.itemId) {
             0 -> ask("Buscar en esta carpeta", filter) { q -> filter = q; if (mode == "browse") drawList() }
-            1 -> if (mode == "apps") appSortDialog() else fileSortDialog()
-            2 -> choose("Vista", listOf("Lista", "Cuadrícula", "Detalles")) { i -> sp().edit().putInt("view", i).apply(); if (mode == "browse") drawList() }
-            3 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size} seleccionados"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
-            4 -> startActivity(Intent(this, SettingsActivity::class.java))
-            5 -> about()
+            1 -> if (mode == "apps") appSortDialog() else if (mode == "browse") showViewPanel()
+            2 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size} seleccionados"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
+            3 -> startActivity(Intent(this, SettingsActivity::class.java))
+            4 -> about()
         }
         return true
     }

@@ -1,6 +1,9 @@
 package com.ronndu.folio
 
 import android.content.Context
+import android.graphics.*
+import android.graphics.drawable.BitmapDrawable
+import android.os.Build
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
@@ -40,8 +43,9 @@ class Glyph(private val t: String, private val fg: Int = Color.WHITE, private va
         c.save()
         c.translate(bd.left.toFloat(), bd.top.toFloat())
         c.scale(bd.width() / 24f, bd.height() / 24f)
-        p.style = Paint.Style.FILL; p.color = fg; p.alpha = alphaV
+        p.style = Paint.Style.FILL; p.color = fg; p.alpha = Color.alpha(fg) * alphaV / 255
         h.style = Paint.Style.FILL; h.color = hole
+        h.xfermode = if (hole == Color.TRANSPARENT) PorterDuffXfermode(PorterDuff.Mode.CLEAR) else null
         val s = Paint(p).apply { style = Paint.Style.STROKE; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         val s1 = Paint(s).apply { strokeWidth = 1.3f }
         val hs = Paint(h).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f; strokeCap = Paint.Cap.ROUND }
@@ -104,6 +108,15 @@ class Glyph(private val t: String, private val fg: Int = Color.WHITE, private va
                 poly(c, p, 13.5f, 4f, 13.5f, 10f, 17.5f, 7f)
                 if (t == "repeat1") c.drawCircle(12f, 12f, 1.8f, p)
             }
+            "search" -> { c.drawCircle(10f, 10f, 6f, s); c.drawLine(14.5f, 14.5f, 20.5f, 20.5f, s) }
+            "tune" -> {
+                c.drawLine(4f, 7f, 7f, 7f, s); c.drawLine(11f, 7f, 20f, 7f, s); c.drawCircle(9f, 7f, 2f, s1)
+                c.drawLine(4f, 12f, 13f, 12f, s); c.drawLine(17f, 12f, 20f, 12f, s); c.drawCircle(15f, 12f, 2f, s1)
+                c.drawLine(4f, 17f, 6f, 17f, s); c.drawLine(10f, 17f, 20f, 17f, s); c.drawCircle(8f, 17f, 2f, s1)
+            }
+            "list" -> for (y in listOf(6f, 12f, 18f)) { c.drawCircle(5f, y, 1.7f, p); f(c, 9f, y - 1.2f, 20f, y + 1.2f, 1.2f) }
+            "grid" -> for (x in listOf(6f, 12f, 18f)) for (y in listOf(6f, 12f, 18f)) c.drawCircle(x, y, 1.9f, p)
+            "details" -> for (y in listOf(5f, 10f, 15f, 20f)) { c.drawCircle(4.5f, y, 1.4f, p); f(c, 8f, y - 1f, 20f, y + 1f, 1f) }
             else -> c.drawCircle(12f, 12f, 6f, p)
         }
         c.restore()
@@ -116,28 +129,95 @@ class Glyph(private val t: String, private val fg: Int = Color.WHITE, private va
 }
 
 private val GR = mapOf(
-    "storage" to ("#5C6BC0" to "#3949AB"), "download" to ("#FFB300" to "#F57C00"), "chart" to ("#26C6DA" to "#00838F"),
-    "img" to ("#AB47BC" to "#6A1B9A"), "aud" to ("#26A69A" to "#00695C"), "vid" to ("#EF5350" to "#B71C1C"),
-    "doc" to ("#42A5F5" to "#1565C0"), "app" to ("#9CCC65" to "#558B2F"), "arc" to ("#8D6E63" to "#4E342E"),
-    "clock" to ("#FFA726" to "#E65100"), "cloud" to ("#4FC3F7" to "#0277BD"), "remote" to ("#A1887F" to "#5D4037"),
-    "pc" to ("#78909C" to "#37474F"), "folder" to ("#FFB74D" to "#EF6C00"), "file" to ("#90A4AE" to "#546E7A"),
-    "other" to ("#90A4AE" to "#546E7A")
+    "storage" to Triple("#8E9BFF", "#5B6CF0", "#3A3FBF"),
+    "download" to Triple("#FFD54F", "#FFA726", "#EF6C00"),
+    "chart" to Triple("#5CE1E6", "#12B5CB", "#0B7A8C"),
+    "img" to Triple("#E07BFF", "#B04DE0", "#6D2AA8"),
+    "aud" to Triple("#5EE6C2", "#1FB89A", "#0B7A66"),
+    "vid" to Triple("#FF8A80", "#F0504A", "#B3261E"),
+    "doc" to Triple("#7CC4FF", "#3B8FEB", "#1D5BBF"),
+    "app" to Triple("#B6E86B", "#7CB342", "#4C8B1F"),
+    "arc" to Triple("#C1A394", "#8D6E63", "#5D4037"),
+    "clock" to Triple("#FFC070", "#FF8A25", "#E0530F"),
+    "cloud" to Triple("#7FD6FF", "#2FA8F0", "#126FC0"),
+    "remote" to Triple("#C9AFA5", "#9A7C70", "#5D4037"),
+    "pc" to Triple("#9DB4C0", "#6C8794", "#3E5460"),
+    "folder" to Triple("#FFD27A", "#FFA33D", "#E8730C"),
+    "file" to Triple("#B0C4CE", "#78909C", "#4A6572"),
+    "other" to Triple("#B0C4CE", "#78909C", "#4A6572")
 )
 
-fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp / 4) {
-    val (a, b) = GR[t] ?: ("#90A4AE" to "#546E7A")
-    val c2 = Color.parseColor(b)
-    v.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor(a), c2)).apply { cornerRadius = dp(radDp).toFloat() }
-    val pd = dp(sizeDp) / 4
-    v.setPadding(pd, pd, pd, pd)
-    v.scaleType = ImageView.ScaleType.FIT_CENTER
+/** Mosaico premium: degradado de 3 tonos, brillo superior, sombra inferior, borde de cristal y glifo con relieve. */
+class TileDrawable(t: String, private val c1: Int, private val c2: Int, private val c3: Int, private val rad: Float) : Drawable() {
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val gl = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bd = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x40FFFFFF }
+    private val shadow = Glyph(t, 0x66000000, 0x00FFFFFF)
+    private val main = Glyph(t, Color.WHITE, Color.TRANSPARENT)
+
+    override fun draw(c: Canvas) {
+        val b = RectF(bounds)
+        val w = b.width(); val h = b.height()
+        if (w <= 0f) return
+        val path = Path().apply { addRoundRect(b, rad, rad, Path.Direction.CW) }
+        bg.shader = LinearGradient(b.left, b.top, b.right, b.bottom, intArrayOf(c1, c2, c3), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
+        c.drawPath(path, bg)
+        c.save()
+        c.clipPath(path)
+        gl.shader = LinearGradient(0f, b.top, 0f, b.top + h * .55f, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawRect(b.left, b.top, b.right, b.top + h * .55f, gl)
+        gl.shader = LinearGradient(0f, b.bottom - h * .35f, 0f, b.bottom, 0x00000000, 0x38000000, Shader.TileMode.CLAMP)
+        c.drawRect(b.left, b.bottom - h * .35f, b.right, b.bottom, gl)
+        c.restore()
+        bd.strokeWidth = maxOf(1f, w / 60f)
+        val hf = bd.strokeWidth / 2
+        c.drawRoundRect(RectF(b.left + hf, b.top + hf, b.right - hf, b.bottom - hf), rad, rad, bd)
+        val inset = (w * .24f).toInt()
+        val off = maxOf(1, (w / 38f).toInt())
+        val l = bounds.left + inset; val tp = bounds.top + inset; val r = bounds.right - inset; val bt = bounds.bottom - inset
+        shadow.setBounds(l, tp + off, r, bt + off)
+        shadow.draw(c)
+        val n = c.saveLayer(l.toFloat(), tp.toFloat(), r.toFloat(), bt.toFloat(), null)
+        main.setBounds(l, tp, r, bt)
+        main.draw(c)
+        c.restoreToCount(n)
+    }
+
+    override fun setAlpha(a: Int) {}
+    override fun setColorFilter(cf: ColorFilter?) {}
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false) {
+    val g = GR[t] ?: GR["file"]!!
+    v.background = null
+    v.setPadding(0, 0, 0, 0)
+    v.scaleType = ImageView.ScaleType.FIT_XY
     v.clipToOutline = true
     v.outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, o: Outline) { o.setRoundRect(0, 0, view.width, view.height, dp(radDp).toFloat()) }
     }
-    v.setImageDrawable(Glyph(t, Color.WHITE, c2))
+    v.setImageDrawable(TileDrawable(t, Color.parseColor(g.first), Color.parseColor(g.second), Color.parseColor(g.third), dp(radDp).toFloat()))
+    if (elev) {
+        v.elevation = dp(7).toFloat()
+        if (Build.VERSION.SDK_INT >= 28) {
+            v.outlineSpotShadowColor = Color.parseColor(g.third)
+            v.outlineAmbientShadowColor = Color.parseColor(g.second)
+        }
+    } else v.elevation = 0f
 }
 
-fun Context.iconTile(t: String, sizeDp: Int, radDp: Int = sizeDp / 4): ImageView = ImageView(this).also { applyTile(it, t, sizeDp, radDp) }
+fun Context.iconTile(t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false): ImageView =
+    ImageView(this).also { applyTile(it, t, sizeDp, radDp, elev) }
 
 fun Context.glyph(t: String, fg: Int, hole: Int): ImageView = ImageView(this).apply { setImageDrawable(Glyph(t, fg, hole)) }
+
+fun Context.glyphIcon(t: String, color: Int): Drawable {
+    val s = dp(24)
+    val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+    val g = Glyph(t, color, 0x00FFFFFF)
+    g.setBounds(0, 0, s, s)
+    g.draw(Canvas(b))
+    return BitmapDrawable(resources, b)
+}

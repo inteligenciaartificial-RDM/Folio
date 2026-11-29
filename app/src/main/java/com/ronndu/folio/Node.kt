@@ -30,8 +30,11 @@ class Node(val file: File? = null, val doc: DocumentFile? = null) {
     val time: Long get() = file?.lastModified() ?: doc?.lastModified() ?: 0L
     val key: String get() = file?.absolutePath ?: doc!!.uri.toString()
 
-    fun children(): List<Node> =
-        file?.listFiles()?.map { Node(file = it) } ?: doc?.listFiles()?.map { Node(doc = it) } ?: emptyList()
+    /** null = Android no permite leer esta carpeta. */
+    fun childrenOrNull(): List<Node>? =
+        if (file != null) file.listFiles()?.map { Node(file = it) } else doc?.listFiles()?.map { Node(doc = it) }
+
+    fun children(): List<Node> = childrenOrNull() ?: emptyList()
 
     fun has(n: String): Boolean = if (file != null) File(file, n).exists() else doc?.findFile(n) != null
 
