@@ -34,3 +34,9 @@ Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc.
 - Migas de pan clicables (Inicio › Android › data).
 - Android/data y Android/obb: acceso por permiso del sistema en Android 11 y 12. En Android 13 o superior el sistema lo bloquea para todas las apps.
 - Iconos premium con degradado, brillo, relieve y sombra de color.
+
+## Cambios recientes
+- Iconos: glifos de Material Design Icons (Apache-2.0) sobre los mosaicos de color.
+- Android/data y Android/obb en Android 13+: lista de apps con su icono y permiso por app (el sistema pide permiso por carpeta).
+- Selección como en Gestor+: contador n/m, seleccionar todo, invertir, y "Ver más" (compartir, comprimir/descomprimir ZIP, propiedades, abrir con/como, favoritos, acceso directo, ocultar, copiar ruta).
+- Miniaturas de video con icono de reproducción.

@@ -77,10 +77,20 @@ object Thumbs {
             val f = n.file
             if (f != null) r.setDataSource(f.path) else r.setDataSource(c, n.doc!!.uri)
             val b = r.getFrameAtTime(1000000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: r.getFrameAtTime(-1) ?: return null
-            return square(b, px)
+            return playOverlay(square(b, px))
         } finally {
             r.release()
         }
+    }
+
+    private fun playOverlay(b: Bitmap): Bitmap {
+        val m = b.copy(Bitmap.Config.ARGB_8888, true) ?: return b
+        val c = Canvas(m)
+        val w = m.width.toFloat(); val cx = w / 2; val cy = m.height / 2f; val r = w * .17f
+        c.drawCircle(cx, cy, r, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() })
+        val p = android.graphics.Path().apply { moveTo(cx - r * .3f, cy - r * .5f); lineTo(cx + r * .6f, cy); lineTo(cx - r * .3f, cy + r * .5f); close() }
+        c.drawPath(p, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+        return m
     }
 
     private fun art(c: Context, n: Node, px: Int): Bitmap? {

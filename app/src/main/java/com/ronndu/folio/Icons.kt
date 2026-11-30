@@ -20,6 +20,48 @@ import android.widget.ImageView
 import kotlin.math.cos
 import kotlin.math.sin
 
+/* Glifos de Material Design Icons (Pictogrammers, licencia Apache-2.0). */
+private val MDI = mapOf(
+    "folder" to "M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z",
+    "file" to "M13,9V3.5L18.5,9M6,2C4.89,2 4,2.89 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2H6Z",
+    "doc" to "M13,9H18.5L13,3.5V9M6,2H14L20,8V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V4C4,2.89 4.89,2 6,2M15,18V16H6V18H15M18,14V12H6V14H18Z",
+    "img" to "M8.5,13.5L11,16.5L14.5,12L19,18H5M21,19V5C21,3.89 20.1,3 19,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19Z",
+    "aud" to "M12,3V13.55C11.41,13.21 10.73,13 10,13C7.79,13 6,14.79 6,17C6,19.21 7.79,21 10,21C12.21,21 14,19.21 14,17V7H18V3H12Z",
+    "vid" to "M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z",
+    "app" to "M16.61,15.15C16.15,15.15 15.77,14.78 15.77,14.32S16.15,13.5 16.61,13.5H16.61C17.07,13.5 17.45,13.86 17.45,14.32C17.45,14.78 17.07,15.15 16.61,15.15M7.41,15.15C6.95,15.15 6.57,14.78 6.57,14.32C6.57,13.86 6.95,13.5 7.41,13.5H7.41C7.87,13.5 8.24,13.86 8.24,14.32C8.24,14.78 7.87,15.15 7.41,15.15M16.91,10.14L18.58,7.26C18.67,7.09 18.61,6.88 18.45,6.79C18.28,6.69 18.07,6.75 17.97,6.91L16.29,9.83C14.94,9.21 13.5,8.9 12,8.9C10.5,8.9 9.05,9.21 7.71,9.83L6.03,6.91C5.93,6.75 5.72,6.69 5.55,6.79C5.39,6.88 5.33,7.09 5.42,7.26L7.09,10.14C4.22,11.71 2.25,14.67 2,18H22C21.75,14.67 19.78,11.71 16.91,10.14Z",
+    "arc" to "M14,17H12V15H10V13H12V15H14M14,9H12V11H14V13H12V11H10V9H12V7H10V5H12V7H14M19,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3Z",
+    "clock" to "M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z",
+    "cloud" to "M6.5,20Q4.22,20 2.61,18.43Q1,16.85 1,14.58Q1,12.63 2.17,11.1Q3.35,9.57 5.25,9.15Q5.88,6.85 7.75,5.43Q9.63,4 12,4Q14.93,4 16.96,6.04Q19,8.07 19,11Q20.73,11.2 21.86,12.5Q23,13.78 23,15.5Q23,17.38 21.69,18.69Q20.38,20 18.5,20H6.5Z",
+    "download" to "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z",
+    "chart" to "M22,21H2V3H4V19H6V10H10V19H12V6H16V19H18V14H22V21Z",
+    "remote" to "M21,16H3V4H21M21,2H3C1.89,2 1,2.89 1,4V16A2,2 0 0,0 3,18H10V20H8V22H16V20H14V18H21A2,2 0 0,0 23,16V4C23,2.89 22.1,2 21,2Z",
+    "pc" to "M4,6H20V16H4M20,18A2,2 0 0,0 22,16V6C22,4.89 21.1,4 20,4H4C2.89,4 2,4.89 2,6V16A2,2 0 0,0 4,18H0V20H24V18H20Z",
+    "storage" to "M12,3C7.58,3 4,4.79 4,7C4,9.21 7.58,11 12,11C16.42,11 20,9.21 20,7C20,4.79 16.42,3 12,3M4,9V12C4,14.21 7.58,16 12,16C16.42,16 20,14.21 20,12V9C20,11.21 16.42,13 12,13C7.58,13 4,11.21 4,9M4,14V17C4,19.21 7.58,21 12,21C16.42,21 20,19.21 20,17V14C20,16.21 16.42,18 12,18C7.58,18 4,16.21 4,14Z",
+    "home" to "M10,20V14H14V20H19V12H22L12,3L2,12H5V20H10Z",
+    "star" to "M12,17.27L18.18,21L16.54,13.97L22,9.24L14.81,8.62L12,2L9.19,8.62L2,9.24L7.45,13.97L5.82,21L12,17.27Z",
+    "trash" to "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z",
+    "copy" to "M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z",
+    "cut" to "M19,3L13,9L15,11L22,4V3M12,12.5A0.5,0.5 0 0,1 11.5,12A0.5,0.5 0 0,1 12,11.5A0.5,0.5 0 0,1 12.5,12A0.5,0.5 0 0,1 12,12.5M6,20A2,2 0 0,1 4,18C4,16.89 4.9,16 6,16A2,2 0 0,1 8,18C8,19.11 7.1,20 6,20M6,8A2,2 0 0,1 4,6C4,4.89 4.9,4 6,4A2,2 0 0,1 8,6C8,7.11 7.1,8 6,8M9.64,7.64C9.87,7.14 10,6.59 10,6A4,4 0 0,0 6,2A4,4 0 0,0 2,6A4,4 0 0,0 6,10C6.59,10 7.14,9.87 7.64,9.64L10,12L7.64,14.36C7.14,14.13 6.59,14 6,14A4,4 0 0,0 2,18A4,4 0 0,0 6,22A4,4 0 0,0 10,18C10,17.41 9.87,16.86 9.64,16.36L12,14L19,21H22V20L9.64,7.64Z",
+    "edit" to "M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z",
+    "share" to "M18,16.08C17.24,16.08 16.56,16.38 16.04,16.85L8.91,12.7C8.96,12.47 9,12.24 9,12C9,11.76 8.96,11.53 8.91,11.3L15.96,7.19C16.5,7.69 17.21,8 18,8A3,3 0 0,0 21,5A3,3 0 0,0 18,2A3,3 0 0,0 15,5C15,5.24 15.04,5.47 15.09,5.7L8.04,9.81C7.5,9.31 6.79,9 6,9A3,3 0 0,0 3,12A3,3 0 0,0 6,15C6.79,15 7.5,14.69 8.04,14.19L15.16,18.34C15.11,18.55 15.08,18.77 15.08,19C15.08,20.61 16.39,21.91 18,21.91C19.61,21.91 20.92,20.61 20.92,19A2.92,2.92 0 0,0 18,16.08Z",
+    "plus" to "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z",
+    "check" to "M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z",
+    "search" to "M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z",
+    "tune" to "M3,17V19H9V17H3M3,5V7H13V5H3M13,21V19H21V17H13V15H11V21H13M7,9V11H3V13H7V15H9V9H7M21,13V11H11V13H21M15,9H17V7H21V5H17V3H15V9Z",
+    "close" to "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+    "selectall" to "M9,9H15V15H9M7,17H17V7H7M15,5H17V3H15M15,21H17V19H15M19,17H21V15H19M19,9H21V7H19M19,13H21V11H19M19,21A2,2 0 0,0 21,19H19M7,21V19H5A2,2 0 0,0 7,21M5,5H7V3A2,2 0 0,0 5,5M3,17H5V15H3M3,9H5V7H3M3,13H5V11H3M11,21H13V19H11M11,5H13V3H11V5Z",
+    "more" to "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z"
+)
+
+private val mdiCache = HashMap<String, Path?>()
+
+private fun mdiPath(t: String): Path? {
+    if (mdiCache.containsKey(t)) return mdiCache[t]
+    val p = MDI[t]?.let { try { androidx.core.graphics.PathParser.createPathFromPathData(it) } catch (e: Throwable) { null } }
+    mdiCache[t] = p
+    return p
+}
+
 /** Iconos vectoriales dibujados en código (cuadrícula de 24x24). */
 class Glyph(private val t: String, private val fg: Int = Color.WHITE, private val hole: Int = Color.DKGRAY) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -49,7 +91,8 @@ class Glyph(private val t: String, private val fg: Int = Color.WHITE, private va
         val s = Paint(p).apply { style = Paint.Style.STROKE; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         val s1 = Paint(s).apply { strokeWidth = 1.3f }
         val hs = Paint(h).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f; strokeCap = Paint.Cap.ROUND }
-        when (t) {
+        val mp = mdiPath(t)
+        if (mp != null) c.drawPath(mp, p) else when (t) {
             "folder" -> { f(c, 2f, 8f, 22f, 19.5f, 2.5f); f(c, 2f, 4.5f, 10.5f, 10f, 1.5f) }
             "file" -> { f(c, 5f, 2.5f, 19f, 21.5f, 2.5f); poly(c, h, 13f, 2.5f, 19f, 8.5f, 13f, 8.5f) }
             "doc" -> { f(c, 5f, 2.5f, 19f, 21.5f, 2.5f); f(c, 8f, 8.5f, 16f, 10.1f, .8f, h); f(c, 8f, 12f, 16f, 13.6f, .8f, h); f(c, 8f, 15.5f, 13f, 17.1f, .8f, h) }
@@ -107,6 +150,10 @@ class Glyph(private val t: String, private val fg: Int = Color.WHITE, private va
                 f(c, 10f, 5f, 15f, 9f, 0f, h)
                 poly(c, p, 13.5f, 4f, 13.5f, 10f, 17.5f, 7f)
                 if (t == "repeat1") c.drawCircle(12f, 12f, 1.8f, p)
+            }
+            "invert" -> {
+                val d = Paint(s).apply { strokeWidth = 1.8f; pathEffect = DashPathEffect(floatArrayOf(2.4f, 2f), 0f) }
+                c.drawRoundRect(RectF(4f, 4f, 20f, 20f), 2f, 2f, d); f(c, 12f, 4f, 20f, 20f, 1.5f)
             }
             "search" -> { c.drawCircle(10f, 10f, 6f, s); c.drawLine(14.5f, 14.5f, 20.5f, 20.5f, s) }
             "tune" -> {
@@ -172,7 +219,7 @@ class TileDrawable(t: String, private val c1: Int, private val c2: Int, private 
         bd.strokeWidth = maxOf(1f, w / 60f)
         val hf = bd.strokeWidth / 2
         c.drawRoundRect(RectF(b.left + hf, b.top + hf, b.right - hf, b.bottom - hf), rad, rad, bd)
-        val inset = (w * .24f).toInt()
+        val inset = (w * .2f).toInt()
         val off = maxOf(1, (w / 38f).toInt())
         val l = bounds.left + inset; val tp = bounds.top + inset; val r = bounds.right - inset; val bt = bounds.bottom - inset
         shadow.setBounds(l, tp + off, r, bt + off)

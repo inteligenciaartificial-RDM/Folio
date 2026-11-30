@@ -5,6 +5,8 @@ import android.app.Dialog
 import java.util.Calendar
 import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -50,6 +52,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.GridLayoutManager
@@ -117,6 +124,10 @@ class MainActivity : AppCompatActivity() {
     private var statsBusy = false
     private var junk: List<File>? = null
     private var denied = false
+    private var selUi = false
+    private var pendingOpen: String? = null
+    private var pkgKind = "data"
+    private var pkgReq: Pair<String, String>? = null
 
     private val pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
         if (u != null) {
@@ -138,6 +149,19 @@ class MainActivity : AppCompatActivity() {
                 contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 sp().edit().putString("tree_$k", s).apply()
                 enterRestricted(k)
+            }
+        }
+    }
+
+    private val pickPkg = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
+        val rq = pkgReq
+        if (u != null && rq != null) {
+            val s = u.toString()
+            if (!s.endsWith("Android%2F${rq.first}%2F${rq.second}")) toast("Elige exactamente la carpeta de esa app")
+            else {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                sp().edit().putString("tree_${rq.first}_${rq.second}", s).apply()
+                openPkgFolder(rq.first, rq.second)
             }
         }
     }
@@ -210,7 +234,22 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { back() }
         })
+        pendingOpen = intent?.getStringExtra("open_path")
         showHome()
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        setIntent(i)
+        pendingOpen = i.getStringExtra("open_path")
+        if (hasPerm()) handlePending()
+    }
+
+    private fun handlePending() {
+        val p = pendingOpen ?: return
+        pendingOpen = null
+        val f = File(p)
+        if (f.isDirectory) goDir(f, f.name) else if (f.exists()) open(Node(file = f))
     }
 
     override fun onResume() {
@@ -220,6 +259,7 @@ class MainActivity : AppCompatActivity() {
         if (!hasPerm()) { mode = "perm"; showPerm(); return }
         if (mode == "perm") mode = "home"
         buildDrawer()
+        handlePending()
         scan { if (mode == "home") showHome() else if (mode == "apps") showApps() else if (mode == "analysis") showAnalysis() }
         if (mode == "browse") showBrowse()
     }
@@ -228,6 +268,10 @@ class MainActivity : AppCompatActivity() {
         when {
             drawer.isDrawerOpen(Gravity.START) -> drawer.closeDrawers()
             sel.isNotEmpty() -> { sel.clear(); setBar(barTitle); refreshBottom(); rv?.adapter?.notifyDataSetChanged() }
+            mode == "pkgs" -> showBrowse()
+            mode == "browse" && listOverride == null && stack.size > 1 && Build.VERSION.SDK_INT >= 33 && stack.last().doc != null && stack[stack.size - 2].file != null -> {
+                stack.removeAt(stack.size - 1); showPkgFolders(pkgKind)
+            }
             mode == "browse" && stack.size > 1 && listOverride == null -> { stack.removeAt(stack.size - 1); filter = ""; showBrowse() }
             mode != "home" -> showHome()
             else -> finish()
@@ -368,7 +412,7 @@ class MainActivity : AppCompatActivity() {
         val ov = listOverride
         val hidden = sp().getBoolean("showHidden", false)
         val c = cfg()
-        setBar(if (sel.isEmpty()) barTitle else "${sel.size} seleccionados")
+        setBar(if (sel.isEmpty()) barTitle else "${sel.size}/${cur.size}")
         refreshBottom()
         content.removeAllViews()
         content.addView(tv("Cargando…", 15f, pal.sub).apply { gravity = Gravity.CENTER }, M, W)
@@ -572,9 +616,7 @@ class MainActivity : AppCompatActivity() {
             if (d != null) { stack.add(Node(doc = d)); listOverride = null; filter = ""; showBrowse(); return }
         }
         if (Build.VERSION.SDK_INT >= 33) {
-            AlertDialog.Builder(this).setTitle("Carpeta protegida")
-                .setMessage("Desde Android 13 el sistema bloquea el acceso a Android/data y Android/obb para todas las aplicaciones. No es una limitación de Folio.")
-                .setPositiveButton("Entendido", null).show()
+            showPkgFolders(k)
         } else {
             AlertDialog.Builder(this).setTitle("Permiso necesario")
                 .setMessage("Android protege esta carpeta. En la pantalla siguiente pulsa \"Usar esta carpeta\" y luego \"Permitir\" para que Folio pueda abrirla.")
@@ -583,6 +625,47 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton("Cancelar", null).show()
         }
+    }
+
+    private fun showPkgFolders(kind: String) {
+        mode = "pkgs"; pkgKind = kind; sel.clear(); refreshBottom(); setBar("Android/$kind"); content.removeAllViews()
+        content.addView(tv("Cargando…", 15f, pal.sub).apply { gravity = Gravity.CENTER }, M, W)
+        pool.execute {
+            val pm = packageManager
+            val dir = File(root, "Android/$kind")
+            val all = pm.getInstalledApplications(0)
+            var list = all.filter { File(dir, it.packageName).exists() }
+            if (list.isEmpty()) list = all
+            val items = list.map { ai -> Triple(ai.packageName, pm.getApplicationLabel(ai).toString(), pm.getApplicationIcon(ai)) }.sortedBy { it.first }
+            ui.post {
+                if (mode != "pkgs") return@post
+                content.removeAllViews()
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(16)) }
+                col.addView(tv("Android pide permiso por cada app. Toca una para abrir su carpeta.", 12f, pal.sub).apply { setPadding(dp(16), dp(8), dp(16), dp(8)) })
+                items.forEach { (pkg, label, icon) ->
+                    val granted = sp().getString("tree_${kind}_$pkg", null) != null
+                    val sub = label + if (granted) " · acceso concedido" else ""
+                    col.addView(drowV(ImageView(this).apply { setImageDrawable(icon) }, pkg, sub, 44) { openPkgFolder(kind, pkg) })
+                }
+                content.addView(ScrollView(this).apply { addView(col) }, M, M)
+            }
+        }
+    }
+
+    private fun openPkgFolder(kind: String, pkg: String) {
+        val u = sp().getString("tree_${kind}_$pkg", null)
+        val ok = u != null && contentResolver.persistedUriPermissions.any { it.uri.toString() == u && it.isReadPermission }
+        if (ok) {
+            val d = DocumentFile.fromTreeUri(this, Uri.parse(u))
+            if (d != null) { stack.add(Node(doc = d)); listOverride = null; filter = ""; showBrowse(); return }
+        }
+        pkgReq = Pair(kind, pkg)
+        AlertDialog.Builder(this).setTitle(pkg)
+            .setMessage("Android pide permiso para cada app. En la pantalla siguiente pulsa \"Usar esta carpeta\" y luego \"Permitir\".")
+            .setPositiveButton("Continuar") { _, _ ->
+                pickPkg.launch(Uri.parse("content://com.android.externalstorage.documents/document/primary%3AAndroid%2F$kind%2F$pkg"))
+            }
+            .setNegativeButton("Cancelar", null).show()
     }
 
     // ---------- panel Vista y orden ----------
@@ -662,7 +745,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleSel(n: Node) {
         if (!sel.remove(n.key)) sel.add(n.key)
-        setBar(if (sel.isEmpty()) barTitle else "${sel.size} seleccionados")
+        setBar(if (sel.isEmpty()) barTitle else "${sel.size}/${cur.size}")
         rv?.adapter?.notifyDataSetChanged()
         refreshBottom()
     }
@@ -679,14 +762,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshBottom() {
+        val selecting = sel.isNotEmpty() && mode == "browse"
+        if (selecting != selUi) {
+            selUi = selecting
+            if (selecting) {
+                toggle.isDrawerIndicatorEnabled = false
+                toggle.setHomeAsUpIndicator(glyphIcon("close", Color.WHITE))
+                toggle.setToolbarNavigationClickListener { sel.clear(); setBar(barTitle); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
+            } else {
+                toggle.setHomeAsUpIndicator(null as Drawable?)
+                toggle.isDrawerIndicatorEnabled = true
+                toggle.syncState()
+            }
+            invalidateOptionsMenu()
+        }
         bottom.removeAllViews()
         if (sel.isNotEmpty()) {
             btn("copy", "Copiar") { doCopy(true) }
             btn("cut", "Mover") { doCopy(false) }
-            btn("trash", "Borrar") { doDelete() }
-            if (sel.size == 1) btn("edit", "Nombre") { doRename() }
-            btn("star", "Favorito") { doFav() }
-            if (sel.size == 1) btn("share", "Enviar") { doShare() }
+            if (sel.size == 1) btn("edit", "Renombrar") { doRename() }
+            btn("trash", "Eliminar") { doDelete() }
+            btn("more", "Ver más") { doMore() }
         } else if (clip.isNotEmpty() && stack.isNotEmpty() && listOverride == null) {
             btn("check", "Pegar aquí (${clip.size})") { doPaste() }
             btn("plus", "Cancelar") { clip = emptyList(); refreshBottom() }
@@ -752,13 +848,188 @@ class MainActivity : AppCompatActivity() {
         sel.clear(); toast("Favoritos actualizados"); showBrowse(); buildDrawer()
     }
 
+    private fun uriOf(n: Node): Uri = n.file?.let { FileProvider.getUriForFile(this, "$packageName.provider", it) } ?: n.doc!!.uri
+
     private fun doShare() {
-        val n = selNodes().firstOrNull() ?: return
-        if (n.isDir) return toast("Solo se pueden enviar archivos")
-        val uri = n.file?.let { FileProvider.getUriForFile(this, "$packageName.provider", it) } ?: n.doc!!.uri
-        val i = Intent(Intent.ACTION_SEND).setType(mimeOf(n.name)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val nodes = selNodes().filter { !it.isDir }
+        if (nodes.isEmpty()) return toast("Solo se pueden enviar archivos")
+        val uris = ArrayList<Uri>()
+        nodes.forEach { uris.add(uriOf(it)) }
+        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).setType(mimeOf(nodes[0].name)).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(i, "Enviar"))
         sel.clear(); showBrowse()
+    }
+
+    private fun doMore() {
+        val items = selNodes()
+        if (items.isEmpty()) return
+        val n = items.first()
+        val single = items.size == 1
+        val onDevice = items.all { it.file != null }
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        if (items.any { !it.isDir }) opts.add("Compartir" to { doShare() })
+        if (onDevice) opts.add("Comprimir (ZIP)" to { doZip(items) })
+        if (single && n.file != null && n.name.lowercase().endsWith(".zip")) opts.add("Descomprimir aquí" to { doUnzip(n) })
+        opts.add("Propiedades" to { showProps(items) })
+        if (single && !n.isDir) {
+            opts.add("Abrir con…" to { openWith(n, null) })
+            opts.add("Abrir como…" to { openAs(n) })
+        }
+        if (onDevice) {
+            val favs = sp().getStringSet("favs", emptySet())!!
+            opts.add((if (items.all { favs.contains(it.key) }) "Quitar de favoritos" else "Añadir a favoritos") to { doFav() })
+            if (single) opts.add("Añadir a la pantalla de inicio" to { pinShortcut(n) })
+            opts.add((if (items.all { it.name.startsWith(".") }) "Mostrar (quitar oculto)" else "Ocultar") to { toggleHidden(items) })
+            opts.add("Copiar ruta" to { copyPath(items) })
+        }
+        choose("Más acciones", opts.map { it.first }) { i -> opts[i].second() }
+    }
+
+    private fun doZip(items: List<Node>) {
+        val parent = items.first().file?.parentFile ?: return
+        val base = if (items.size == 1) items[0].name.substringBeforeLast('.', items[0].name) else "Archivos"
+        val out = File(parent, Ops.uniq(Node(file = parent), "$base.zip"))
+        toast("Comprimiendo…")
+        sel.clear()
+        pool.execute {
+            try {
+                java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(out))).use { z ->
+                    fun add(f: File, path: String) {
+                        if (f.isDirectory) {
+                            val kids = f.listFiles() ?: return
+                            if (kids.isEmpty()) { z.putNextEntry(java.util.zip.ZipEntry("$path/")); z.closeEntry() }
+                            kids.forEach { add(it, "$path/${it.name}") }
+                        } else {
+                            z.putNextEntry(java.util.zip.ZipEntry(path))
+                            f.inputStream().use { it.copyTo(z) }
+                            z.closeEntry()
+                        }
+                    }
+                    items.forEach { add(it.file!!, it.name) }
+                }
+                ui.post { toast("Creado ${out.name}"); showBrowse() }
+            } catch (e: Exception) {
+                out.delete()
+                ui.post { toast("No se pudo comprimir"); showBrowse() }
+            }
+        }
+    }
+
+    private fun doUnzip(n: Node) {
+        val f = n.file ?: return
+        val par = f.parentFile ?: return
+        val dest = File(par, Ops.uniq(Node(file = par), f.name.substringBeforeLast('.')))
+        toast("Descomprimiendo…")
+        sel.clear()
+        pool.execute {
+            try {
+                dest.mkdirs()
+                java.util.zip.ZipInputStream(java.io.BufferedInputStream(f.inputStream())).use { z ->
+                    var e = z.nextEntry
+                    while (e != null) {
+                        val t = File(dest, e.name)
+                        if (t.canonicalPath.startsWith(dest.canonicalPath + File.separator)) {
+                            if (e.isDirectory) t.mkdirs() else {
+                                t.parentFile?.mkdirs()
+                                java.io.FileOutputStream(t).use { z.copyTo(it) }
+                            }
+                        }
+                        e = z.nextEntry
+                    }
+                }
+                ui.post { toast("Descomprimido en ${dest.name}"); showBrowse() }
+            } catch (ex: Exception) {
+                ui.post { toast("No se pudo descomprimir"); showBrowse() }
+            }
+        }
+    }
+
+    private fun showProps(items: List<Node>) {
+        val dlg = AlertDialog.Builder(this).setTitle(if (items.size == 1) items[0].name else "${items.size} elementos")
+            .setMessage("Calculando…").setPositiveButton("Cerrar", null).show()
+        pool.execute {
+            fun total(f: File): Pair<Long, Int> {
+                if (f.isDirectory) {
+                    var s = 0L; var c = 0
+                    f.listFiles()?.forEach { val (a, b) = total(it); s += a; c += b }
+                    return s to c
+                }
+                return f.length() to 1
+            }
+            var size = 0L; var count = 0
+            items.forEach { n ->
+                val f = n.file
+                if (f != null) { val (a, b) = total(f); size += a; count += b } else { size += n.size; count += 1 }
+            }
+            val sb = StringBuilder()
+            if (items.size == 1) {
+                val n = items[0]
+                sb.append("Tipo: ").append(if (n.isDir) "Carpeta" else mimeOf(n.name)).append('\n')
+                n.file?.let { sb.append("Ruta: ").append(it.parent ?: "").append('\n') }
+                sb.append("Tamaño: ").append(sizeStr(size)).append(" (").append(size).append(" bytes)\n")
+                if (n.isDir) sb.append("Contiene: ").append(count).append(" archivos\n")
+                sb.append("Modificado: ").append(dateTimeStr(n.time)).append('\n')
+                n.file?.let {
+                    sb.append("Permisos: ").append(if (it.canRead()) "lectura " else "").append(if (it.canWrite()) "escritura" else "").append('\n')
+                    sb.append("Oculto: ").append(if (it.name.startsWith(".")) "sí" else "no")
+                }
+            } else {
+                sb.append("Archivos: ").append(count).append('\n').append("Tamaño total: ").append(sizeStr(size))
+            }
+            ui.post { dlg.setMessage(sb.toString()) }
+        }
+    }
+
+    private fun openWith(n: Node, mime: String?) {
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(n), mime ?: mimeOf(n.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(Intent.createChooser(i, n.name)) } catch (e: Exception) { toast("No hay ninguna app para abrir este archivo") }
+        sel.clear(); showBrowse()
+    }
+
+    private fun openAs(n: Node) {
+        choose("Abrir como", listOf("Texto", "Imagen", "Audio", "Video", "Cualquier archivo")) { i ->
+            openWith(n, listOf("text/plain", "image/*", "audio/*", "video/*", "*/*")[i])
+        }
+    }
+
+    private fun pinShortcut(n: Node) {
+        val f = n.file ?: return
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) return toast("Tu launcher no permite crear accesos directos")
+        val bmp = ContextCompat.getDrawable(this, R.drawable.ic_launcher)!!.toBitmap(144, 144)
+        val info = ShortcutInfoCompat.Builder(this, "folio_" + f.path.hashCode())
+            .setShortLabel(f.name)
+            .setIcon(IconCompat.createWithBitmap(bmp))
+            .setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("open_path", f.path))
+            .build()
+        ShortcutManagerCompat.requestPinShortcut(this, info, null)
+        sel.clear(); showBrowse()
+    }
+
+    private fun toggleHidden(items: List<Node>) {
+        pool.execute {
+            items.forEach { n ->
+                val f = n.file ?: return@forEach
+                val nn = if (n.name.startsWith(".")) n.name.trimStart('.') else "." + n.name
+                if (nn.isNotEmpty() && !File(f.parentFile, nn).exists()) n.rename(nn)
+            }
+            ui.post { sel.clear(); toast("Hecho"); showBrowse() }
+        }
+    }
+
+    private fun copyPath(items: List<Node>) {
+        val txt = items.joinToString("\n") { it.file?.path ?: it.name }
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ruta", txt))
+        toast("Ruta copiada")
+        sel.clear(); showBrowse()
+    }
+
+    private fun invertSel() {
+        val all = cur.map { it.key }.toSet()
+        val next = all - sel
+        sel.clear(); sel.addAll(next)
+        setBar("${sel.size}/${cur.size}"); rv?.adapter?.notifyDataSetChanged(); refreshBottom()
     }
 
     private fun open(n: Node) {
@@ -1113,8 +1384,22 @@ class MainActivity : AppCompatActivity() {
     override fun onCreateOptionsMenu(m: Menu): Boolean {
         m.add(0, 0, 0, "Buscar").apply { icon = glyphIcon("search", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
         m.add(0, 1, 1, "Vista y orden").apply { icon = glyphIcon("tune", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
-        listOf("Seleccionar todo", "Ajustes", "Acerca de Folio").forEachIndexed { i, t -> m.add(0, 2 + i, 2 + i, t) }
+        m.add(0, 2, 2, "Seleccionar todo").apply { icon = glyphIcon("selectall", Color.WHITE) }
+        m.add(0, 3, 3, "Invertir selección").apply { icon = glyphIcon("invert", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
+        m.add(0, 4, 4, "Ajustes")
+        m.add(0, 5, 5, "Acerca de Folio")
         return true
+    }
+
+    override fun onPrepareOptionsMenu(m: Menu): Boolean {
+        val s = sel.isNotEmpty() && mode == "browse"
+        m.findItem(0)?.isVisible = !s
+        m.findItem(1)?.isVisible = !s
+        m.findItem(2)?.setShowAsAction(if (s) MenuItem.SHOW_AS_ACTION_ALWAYS else MenuItem.SHOW_AS_ACTION_NEVER)
+        m.findItem(3)?.isVisible = s
+        m.findItem(4)?.isVisible = !s
+        m.findItem(5)?.isVisible = !s
+        return super.onPrepareOptionsMenu(m)
     }
 
     override fun onOptionsItemSelected(mi: MenuItem): Boolean {
@@ -1122,9 +1407,10 @@ class MainActivity : AppCompatActivity() {
         when (mi.itemId) {
             0 -> ask("Buscar en esta carpeta", filter) { q -> filter = q; if (mode == "browse") drawList() }
             1 -> if (mode == "apps") appSortDialog() else if (mode == "browse") showViewPanel()
-            2 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size} seleccionados"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
-            3 -> startActivity(Intent(this, SettingsActivity::class.java))
-            4 -> about()
+            2 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size}/${cur.size}"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
+            3 -> invertSel()
+            4 -> startActivity(Intent(this, SettingsActivity::class.java))
+            5 -> about()
         }
         return true
     }
