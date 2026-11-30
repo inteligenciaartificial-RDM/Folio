@@ -12,6 +12,10 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import androidx.core.graphics.ColorUtils
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -210,17 +214,20 @@ class MainActivity : AppCompatActivity() {
         pal = T.cur(this)
         window.statusBarColor = pal.bar
         window.navigationBarColor = pal.bg
-        toolbar = Toolbar(this).apply { setBackgroundColor(pal.bar); setTitleTextColor(Color.WHITE) }
+        toolbar = Toolbar(this).apply { background = pal.barDrawable(); setTitleTextColor(Color.WHITE); elevation = dp(4).toFloat() }
         setSupportActionBar(toolbar)
         content = FrameLayout(this)
-        bottom = LinearLayout(this).apply { setBackgroundColor(pal.bar); visibility = View.GONE }
+        bottom = LinearLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(pal.bar, pal.bar2)).apply { cornerRadius = dp(22).toFloat() }
+            elevation = dp(8).toFloat(); visibility = View.GONE
+        }
         val main = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg)
+            orientation = LinearLayout.VERTICAL; background = pal.bgDrawable()
             addView(toolbar, M, dp(56))
             addView(content, LinearLayout.LayoutParams(M, 0, 1f))
-            addView(this@MainActivity.bottom, M, W)
+            addView(this@MainActivity.bottom, LinearLayout.LayoutParams(M, W).apply { setMargins(dp(12), dp(4), dp(12), dp(10)) })
         }
-        drawerPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg) }
+        drawerPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = pal.bgDrawable() }
         drawer = DrawerLayout(this)
         drawer.addView(main, DrawerLayout.LayoutParams(M, M))
         drawer.addView(drawerPanel, DrawerLayout.LayoutParams(dp(300), M).apply { gravity = Gravity.START })
@@ -324,43 +331,120 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- inicio ----------
+    private fun line(): Int = if (pal.dark) 0x1FFFFFFF else 0x1F000000
+
+    private fun panel(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply { setColor(pal.card); cornerRadius = dp(20).toFloat(); setStroke(dp(1), line()) }
+    }
+
+    private fun sectionTitle(t: String) = tv(t.uppercase(), 12f, pal.sub, true).apply {
+        letterSpacing = .08f; setPadding(dp(6), dp(24), 0, dp(8))
+    }
+
+    private fun catCard(t: Tile): View {
+        val c = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply { setColor(pal.card); cornerRadius = dp(18).toFloat(); setStroke(dp(1), line()) }
+            setOnClickListener { t.go() }
+        }
+        c.addView(iconTile(t.g, 44, 13), dp(44), dp(44))
+        val tx = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        tx.addView(tv(t.t, 15f, pal.tx, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        tx.addView(tv(t.s, 12f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        c.addView(tx, LinearLayout.LayoutParams(0, W, 1f))
+        return c
+    }
+
     private fun showHome() {
         mode = "home"; stack = ArrayList(); listOverride = null; sel.clear(); filter = ""
         refreshBottom(); barTitle = "Folio"; setBar(barTitle)
         val st = StatFs(root.path)
         val tot = st.totalBytes.coerceAtLeast(1)
-        val used = tot - st.availableBytes
+        val free = st.availableBytes
+        val used = tot - free
+        val pct = (used * 100 / tot).toInt()
         val dl = File(root, "Download")
-        fun sub(l: List<File>) = "${sizeStr(l.sumOf { it.length() })} (${l.size})"
+        fun sub(l: List<File>) = "${sizeStr(l.sumOf { it.length() })} · ${l.size}"
         fun cat(c: String) = index.filter { catOf(it.name) == c }
         val week = System.currentTimeMillis() - 7 * 86400000L
-        val tiles = listOf(
-            Tile("storage", "Almacenamiento", "${sizeStr(used)} / ${sizeStr(tot)}") { goDir(root, "Almacenamiento") },
-            Tile("download", "Descargas", sub(index.filter { it.path.startsWith(dl.path) })) { goDir(dl, "Descargas") },
-            Tile("chart", "Análisis", "${used * 100 / tot}% utilizado") { showAnalysis() },
-            Tile("img", "Imágenes", sub(cat("img"))) { showCat("img", "Imágenes") },
-            Tile("aud", "Audio", sub(cat("aud"))) { showCat("aud", "Audio") },
-            Tile("vid", "Videos", sub(cat("vid"))) { showCat("vid", "Videos") },
-            Tile("doc", "Documentos", sub(cat("doc"))) { showCat("doc", "Documentos") },
-            Tile("app", "Aplicaciones", "${sizeStr(apps.sumOf { it.size })} (${apps.size})") { showApps() },
-            Tile("clock", "Nuevos archivos", sub(index.filter { it.lastModified() > week })) { showCat("new", "Nuevos archivos") },
-            Tile("cloud", "Nube", "${sp().getStringSet("clouds", emptySet())!!.size} cuentas") { showClouds() },
-            Tile("remote", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") },
-            Tile("pc", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
-        )
-        val g = GridLayout(this).apply { columnCount = 3; setPadding(dp(8), dp(12), dp(8), dp(12)); clipChildren = false; clipToPadding = false }
-        tiles.forEach { t ->
-            val v = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(10), dp(4), dp(10)); clipChildren = false; clipToPadding = false; setOnClickListener { t.go() }
-            }
-            v.addView(iconTile(t.g, 72, 22, true), dp(72), dp(72))
-            v.addView(tv(t.t, 14f, pal.tx).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(6), 0, 0) })
-            v.addView(tv(t.s, 11f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-            g.addView(v, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0 })
+        val soft = 0xCCFFFFFF.toInt()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(28)) }
+
+        // Tarjeta principal de almacenamiento
+        val hero = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(22), dp(20), dp(22), dp(20))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(pal.bar, pal.bar2)).apply { cornerRadius = dp(26).toFloat() }
+            elevation = dp(6).toFloat(); setOnClickListener { showAnalysis() }
         }
+        val ht = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ht.addView(tv("Almacenamiento interno", 13f, soft))
+        ht.addView(tv(sizeStr(used), 32f, Color.WHITE, true).apply { setPadding(0, dp(4), 0, 0) })
+        ht.addView(tv("de ${sizeStr(tot)} · ${sizeStr(free)} libres", 13f, soft))
+        ht.addView(tv("Ver análisis  ›", 13f, Color.WHITE, true).apply { setPadding(0, dp(10), 0, 0) })
+        hero.addView(ht, LinearLayout.LayoutParams(0, W, 1f))
+        hero.addView(RingView(this, pct), dp(92), dp(92))
+        col.addView(hero, LinearLayout.LayoutParams(M, W))
+
+        // Categorías
+        col.addView(sectionTitle("Categorías"))
+        val cats = listOf(
+            Tile("img", "Imágenes", sub(cat("img"))) { showCat("img", "Imágenes") },
+            Tile("vid", "Videos", sub(cat("vid"))) { showCat("vid", "Videos") },
+            Tile("aud", "Audio", sub(cat("aud"))) { showCat("aud", "Audio") },
+            Tile("doc", "Documentos", sub(cat("doc"))) { showCat("doc", "Documentos") },
+            Tile("app", "Aplicaciones", "${sizeStr(apps.sumOf { it.size })} · ${apps.size}") { showApps() },
+            Tile("download", "Descargas", sub(index.filter { it.path.startsWith(dl.path) })) { goDir(dl, "Descargas") },
+            Tile("clock", "Nuevos archivos", sub(index.filter { it.lastModified() > week })) { showCat("new", "Nuevos archivos") },
+            Tile("chart", "Análisis", "$pct% utilizado") { showAnalysis() }
+        )
+        for (r in cats.indices step 2) {
+            val row = LinearLayout(this)
+            for (k in 0..1) {
+                row.addView(catCard(cats[r + k]), LinearLayout.LayoutParams(0, W, 1f).apply {
+                    setMargins(if (k == 0) 0 else dp(5), dp(5), if (k == 0) dp(5) else 0, dp(5))
+                })
+            }
+            col.addView(row)
+        }
+
+        // Recientes con miniaturas
+        val recent = index.sortedByDescending { it.lastModified() }.take(12)
+        if (recent.isNotEmpty()) {
+            col.addView(sectionTitle("Recientes"))
+            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val rr = LinearLayout(this)
+            recent.forEach { f ->
+                val n = Node(file = f)
+                val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, dp(10), 0); setOnClickListener { open(n) } }
+                val ic = iconTile(gname(f.name), 92, 18)
+                item.addView(ic, dp(92), dp(92))
+                item.addView(tv(f.name, 11f, pal.sub).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(5), 0, 0) }, dp(92), W)
+                val c = catOf(f.name)
+                if (c == "img" || c == "vid" || c == "aud" || c == "app") {
+                    val cached = Thumbs.peek(n, 320)
+                    if (cached != null) setThumb(ic, cached)
+                    else Thumbs.load(this, n, 320) { b -> if (b != null) setThumb(ic, b) }
+                }
+                rr.addView(item)
+            }
+            hs.addView(rr)
+            col.addView(hs)
+        }
+
+        // Ubicaciones
+        col.addView(sectionTitle("Ubicaciones"))
+        val p = panel()
+        fun loc(g: String, t: String, s: String, go: () -> Unit) { p.addView(drowV(iconTile(g, 40, 12), t, s, 40, go)) }
+        loc("storage", "Almacenamiento interno", "${sizeStr(free)} libres de ${sizeStr(tot)}") { goDir(root, "Almacenamiento") }
+        loc("cloud", "Nube", "${sp().getStringSet("clouds", emptySet())!!.size} cuentas conectadas") { showClouds() }
+        loc("remote", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") }
+        loc("pc", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
+        loc("trash", "Papelera", "Archivos eliminados") { goDir(trash(), "Papelera") }
+        col.addView(p)
+
         content.removeAllViews()
-        content.addView(ScrollView(this).apply { addView(g) }, M, M)
+        content.addView(ScrollView(this).apply { addView(col) }, M, M)
     }
 
     private fun goDir(f: File, t: String) {
@@ -465,10 +549,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun crumbs(): View {
-        val sv = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val sv = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            background = GradientDrawable().apply { setColor(pal.card); cornerRadius = dp(16).toFloat(); setStroke(dp(1), line()) }
+        }
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)) }
         val home = glyph("home", pal.ac, pal.bg).apply { setOnClickListener { showHome() } }
-        row.addView(home, dp(26), dp(26))
+        row.addView(home, dp(24), dp(24))
         stack.forEachIndexed { i, n ->
             row.addView(tv("  ›  ", 16f, pal.sub))
             val last = i == stack.lastIndex
@@ -488,7 +575,7 @@ class MainActivity : AppCompatActivity() {
         val c = cfg()
         val shown = if (filter.isBlank()) cur else cur.filter { it.name.contains(filter, true) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (listOverride == null && stack.isNotEmpty()) col.addView(crumbs())
+        if (listOverride == null && stack.isNotEmpty()) col.addView(crumbs(), LinearLayout.LayoutParams(M, W).apply { setMargins(dp(12), dp(8), dp(12), dp(4)) })
         else col.addView(tv("${shown.size} elementos", 12f, pal.sub).apply { setPadding(dp(14), dp(8), dp(14), dp(4)) })
         if (shown.isEmpty()) {
             val msg = if (denied) "Android protege esta carpeta y no permite mostrar su contenido." else "No hay archivos aquí"
@@ -507,14 +594,22 @@ class MainActivity : AppCompatActivity() {
             }
             rv = r
             col.addView(r, LinearLayout.LayoutParams(M, 0, 1f))
+            if (sel.size == 1) {
+                val key = sel.first()
+                val at = rows.indexOfFirst { it.node?.key == key }
+                if (at >= 0) r.post { r.scrollToPosition(at) }
+            }
         }
         content.addView(col, M, M)
         if (listOverride == null && stack.isNotEmpty()) {
             val fab = glyph("plus", Color.BLACK, pal.ac).apply {
-                background = bg(pal.ac, 30); setPadding(dp(16), dp(16), dp(16), dp(16)); setOnClickListener { fabMenu() }
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(pal.ac, ColorUtils.blendARGB(pal.ac, pal.bar2, .35f))).apply { shape = GradientDrawable.OVAL }
+                elevation = dp(8).toFloat()
+                setPadding(dp(16), dp(16), dp(16), dp(16)); setOnClickListener { fabMenu() }
             }
             content.addView(fab, FrameLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END or Gravity.BOTTOM; setMargins(0, 0, dp(18), dp(18)) })
         }
+        setBar(if (sel.isEmpty()) barTitle else "${sel.size}/${cur.size}")
         refreshBottom()
     }
 
@@ -862,29 +957,154 @@ class MainActivity : AppCompatActivity() {
         sel.clear(); showBrowse()
     }
 
+    private fun sheet(title: String?, fill: (LinearLayout, Dialog) -> Unit) {
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val rad = dp(22).toFloat()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(14))
+            background = GradientDrawable().apply { setColor(pal.card); cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f) }
+        }
+        col.addView(View(this).apply { background = bg(Color.argb(90, 128, 128, 128), 2) },
+            LinearLayout.LayoutParams(dp(36), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10) })
+        if (title != null) col.addView(tv(title, 17f, pal.tx, true).apply {
+            setPadding(dp(20), dp(2), dp(20), dp(10)); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        fill(col, dlg)
+        dlg.setContentView(ScrollView(this).apply { addView(col) })
+        dlg.window?.apply {
+            setLayout(M, W); setGravity(Gravity.BOTTOM)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setDimAmount(.5f)
+        }
+        dlg.show()
+    }
+
     private fun doMore() {
         val items = selNodes()
         if (items.isEmpty()) return
         val n = items.first()
         val single = items.size == 1
         val onDevice = items.all { it.file != null }
-        val opts = ArrayList<Pair<String, () -> Unit>>()
-        if (items.any { !it.isDir }) opts.add("Compartir" to { doShare() })
-        if (onDevice) opts.add("Comprimir (ZIP)" to { doZip(items) })
-        if (single && n.file != null && n.name.lowercase().endsWith(".zip")) opts.add("Descomprimir aquí" to { doUnzip(n) })
-        opts.add("Propiedades" to { showProps(items) })
+        class Act(val g: String, val t: String, val go: () -> Unit)
+        val acts = ArrayList<Act>()
+        acts.add(Act("info", "Propiedades") { showProps(items) })
+        if (single && onDevice) acts.add(Act("folder", "Abrir ubicación del archivo") { openLocation(n) })
+        if (items.any { !it.isDir }) acts.add(Act("share", "Compartir") { doShare() })
+        if (onDevice) acts.add(Act("arc", "Comprimir (ZIP)") { doZip(items) })
+        if (single && n.file != null && n.name.lowercase().endsWith(".zip")) acts.add(Act("arc", "Descomprimir aquí") { doUnzip(n) })
         if (single && !n.isDir) {
-            opts.add("Abrir con…" to { openWith(n, null) })
-            opts.add("Abrir como…" to { openAs(n) })
+            acts.add(Act("file", "Abrir con…") { openWith(n, null) })
+            acts.add(Act("file", "Abrir como…") { openAs(n) })
         }
         if (onDevice) {
             val favs = sp().getStringSet("favs", emptySet())!!
-            opts.add((if (items.all { favs.contains(it.key) }) "Quitar de favoritos" else "Añadir a favoritos") to { doFav() })
-            if (single) opts.add("Añadir a la pantalla de inicio" to { pinShortcut(n) })
-            opts.add((if (items.all { it.name.startsWith(".") }) "Mostrar (quitar oculto)" else "Ocultar") to { toggleHidden(items) })
-            opts.add("Copiar ruta" to { copyPath(items) })
+            acts.add(Act("star", if (items.all { favs.contains(it.key) }) "Quitar de favoritos" else "Añadir a favoritos") { doFav() })
+            if (single) acts.add(Act("home", "Añadir a la pantalla de inicio") { pinShortcut(n) })
+            acts.add(Act("other", if (items.all { it.name.startsWith(".") }) "Mostrar (quitar oculto)" else "Ocultar") { toggleHidden(items) })
+            acts.add(Act("copy", "Copiar ruta") { copyPath(items) })
         }
-        choose("Más acciones", opts.map { it.first }) { i -> opts[i].second() }
+        sheet(if (single) n.name else "${items.size} elementos") { col, dlg ->
+            acts.forEach { a -> col.addView(drow(a.g, a.t, null) { dlg.dismiss(); a.go() }) }
+        }
+    }
+
+    private fun openLocation(n: Node) {
+        val f = n.file ?: return toast("Solo disponible para archivos del dispositivo")
+        val p = f.parentFile ?: return
+        drawer.closeDrawers()
+        val chain = ArrayList<File>()
+        var d: File? = p
+        while (d != null && d.path.length >= root.path.length) {
+            chain.add(0, d)
+            if (d.path == root.path) break
+            d = d.parentFile
+        }
+        if (chain.isEmpty() || chain[0].path != root.path) { goDir(p, p.name); sel.add(f.absolutePath); return }
+        stack = ArrayList(chain.map { Node(file = it) })
+        listOverride = null; filter = ""; barTitle = "Almacenamiento"
+        sel.clear(); sel.add(f.absolutePath)
+        showBrowse()
+    }
+
+    private fun dur(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) String.format("%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) else String.format("%d:%02d", s / 60, s % 60)
+    }
+
+    private fun typeName(n: Node): String {
+        val e = n.name.substringAfterLast('.', "").uppercase()
+        return when (catOf(n.name)) {
+            "img" -> "Imagen $e"
+            "vid" -> "Video $e"
+            "aud" -> "Audio $e"
+            "doc" -> "Documento $e"
+            "app" -> "Aplicación Android (APK)"
+            "arc" -> "Archivo comprimido $e"
+            else -> if (e.isEmpty()) "Archivo" else "Archivo $e"
+        }
+    }
+
+    private fun meta(n: Node): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        try {
+            when (catOf(n.name)) {
+                "img" -> {
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    n.read(this)?.use { BitmapFactory.decodeStream(it, null, o) }
+                    if (o.outWidth > 0) out.add("Dimensiones" to "${o.outWidth} × ${o.outHeight} px (${String.format("%.1f", o.outWidth * o.outHeight / 1e6)} MP)")
+                    val f = n.file
+                    if (f != null) {
+                        val ex = ExifInterface(f.path)
+                        val mk = ex.getAttribute(ExifInterface.TAG_MAKE)
+                        val md = ex.getAttribute(ExifInterface.TAG_MODEL)
+                        if (mk != null || md != null) out.add("Cámara" to listOfNotNull(mk, md).joinToString(" "))
+                        ex.getAttribute(ExifInterface.TAG_DATETIME)?.let { out.add("Fecha de captura" to it) }
+                        ex.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { out.add("Apertura" to "f/$it") }
+                        ex.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.let { out.add("Exposición" to "$it s") }
+                        ex.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { out.add("ISO" to it) }
+                        val ll = FloatArray(2)
+                        if (ex.getLatLong(ll)) out.add("Ubicación GPS" to "${ll[0]}, ${ll[1]}")
+                    }
+                }
+                "vid", "aud" -> {
+                    val r = MediaMetadataRetriever()
+                    try {
+                        val f = n.file
+                        if (f != null) r.setDataSource(f.path) else r.setDataSource(this, n.doc!!.uri)
+                        fun k(key: Int): String? = r.extractMetadata(key)
+                        k(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { out.add("Duración" to dur(it)) }
+                        if (catOf(n.name) == "vid") {
+                            var w = k(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                            var h = k(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                            val rot = k(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                            if (w != null && h != null) {
+                                if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
+                                out.add("Resolución" to "$w × $h px")
+                            }
+                            k(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()?.let { out.add("Fotogramas" to String.format("%.0f fps", it)) }
+                        }
+                        k(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?.let { out.add("Tasa de bits" to "${it / 1000} kbps") }
+                        k(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.let { out.add("Formato" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_TITLE)?.let { out.add("Título" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.let { out.add("Artista" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.let { out.add("Álbum" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_GENRE)?.let { out.add("Género" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_YEAR)?.let { out.add("Año" to it) }
+                        k(MediaMetadataRetriever.METADATA_KEY_DATE)?.let { out.add("Fecha" to it) }
+                    } finally {
+                        r.release()
+                    }
+                }
+                "app" -> {
+                    val f = n.file
+                    if (f != null) {
+                        val pi = packageManager.getPackageArchiveInfo(f.path, 0)
+                        if (pi != null) { out.add("Paquete" to pi.packageName); out.add("Versión" to (pi.versionName ?: "")) }
+                    }
+                }
+            }
+        } catch (e: Exception) { }
+        return out
     }
 
     private fun doZip(items: List<Node>) {
@@ -947,38 +1167,76 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showProps(items: List<Node>) {
-        val dlg = AlertDialog.Builder(this).setTitle(if (items.size == 1) items[0].name else "${items.size} elementos")
-            .setMessage("Calculando…").setPositiveButton("Cerrar", null).show()
-        pool.execute {
-            fun total(f: File): Pair<Long, Int> {
-                if (f.isDirectory) {
-                    var s = 0L; var c = 0
-                    f.listFiles()?.forEach { val (a, b) = total(it); s += a; c += b }
-                    return s to c
+        sheet(if (items.size == 1) "Propiedades" else "Propiedades (${items.size} elementos)") { col, dlg ->
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(8)) }
+            body.addView(tv("Calculando…", 14f, pal.sub))
+            col.addView(body)
+            pool.execute {
+                fun total(f: File): Pair<Long, Int> {
+                    if (f.isDirectory) {
+                        var s = 0L; var c = 0
+                        f.listFiles()?.forEach { val (a, b) = total(it); s += a; c += b }
+                        return s to c
+                    }
+                    return f.length() to 1
                 }
-                return f.length() to 1
-            }
-            var size = 0L; var count = 0
-            items.forEach { n ->
-                val f = n.file
-                if (f != null) { val (a, b) = total(f); size += a; count += b } else { size += n.size; count += 1 }
-            }
-            val sb = StringBuilder()
-            if (items.size == 1) {
-                val n = items[0]
-                sb.append("Tipo: ").append(if (n.isDir) "Carpeta" else mimeOf(n.name)).append('\n')
-                n.file?.let { sb.append("Ruta: ").append(it.parent ?: "").append('\n') }
-                sb.append("Tamaño: ").append(sizeStr(size)).append(" (").append(size).append(" bytes)\n")
-                if (n.isDir) sb.append("Contiene: ").append(count).append(" archivos\n")
-                sb.append("Modificado: ").append(dateTimeStr(n.time)).append('\n')
-                n.file?.let {
-                    sb.append("Permisos: ").append(if (it.canRead()) "lectura " else "").append(if (it.canWrite()) "escritura" else "").append('\n')
-                    sb.append("Oculto: ").append(if (it.name.startsWith(".")) "sí" else "no")
+                var size = 0L; var count = 0
+                items.forEach { n ->
+                    val f = n.file
+                    if (f != null) { val (a, b) = total(f); size += a; count += b } else { size += n.size; count += 1 }
                 }
-            } else {
-                sb.append("Archivos: ").append(count).append('\n').append("Tamaño total: ").append(sizeStr(size))
+                val rows = ArrayList<Pair<String, String>>()
+                if (items.size == 1) {
+                    val n = items[0]
+                    val f = n.file
+                    rows.add("Tipo" to (if (n.isDir) "Carpeta" else typeName(n)))
+                    if (!n.isDir) rows.add("Tipo MIME" to mimeOf(n.name))
+                    rows.add("Ubicación" to (f?.parent ?: n.doc?.uri?.toString() ?: ""))
+                    rows.add("Tamaño" to "${sizeStr(size)} ($size bytes)")
+                    if (n.isDir) rows.add("Contenido" to "$count archivos")
+                    rows.add("Modificado" to dateTimeStr(n.time))
+                    if (f != null) {
+                        rows.add("Permisos" to listOfNotNull(if (f.canRead()) "lectura" else null, if (f.canWrite()) "escritura" else null).joinToString(" y "))
+                        rows.add("Oculto" to (if (f.name.startsWith(".")) "Sí" else "No"))
+                    }
+                    rows.addAll(meta(n))
+                } else {
+                    rows.add("Elementos seleccionados" to "${items.size}")
+                    rows.add("Archivos en total" to "$count")
+                    rows.add("Tamaño total" to sizeStr(size))
+                }
+                ui.post { fillProps(body, dlg, items, rows) }
             }
-            ui.post { dlg.setMessage(sb.toString()) }
+        }
+    }
+
+    private fun fillProps(body: LinearLayout, dlg: Dialog, items: List<Node>, rows: List<Pair<String, String>>) {
+        body.removeAllViews()
+        if (items.size == 1) {
+            val n = items[0]
+            val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(10)) }
+            val ic = iconTile(if (n.isDir) "folder" else gname(n.name), 56, 16)
+            head.addView(ic, dp(56), dp(56))
+            val c = catOf(n.name)
+            if (!n.isDir && (c == "img" || c == "vid" || c == "aud" || c == "app")) {
+                val cached = Thumbs.peek(n, 320)
+                if (cached != null) setThumb(ic, cached) else Thumbs.load(this, n, 320) { b -> if (b != null) setThumb(ic, b) }
+            }
+            head.addView(tv(n.name, 16f, pal.tx, true).apply { setPadding(dp(14), 0, 0, 0); maxLines = 3; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, W, 1f))
+            body.addView(head)
+        }
+        rows.forEach { (k, v) ->
+            body.addView(tv(k, 12f, pal.sub).apply { setPadding(0, dp(10), 0, 0) })
+            body.addView(tv(v, 15f, pal.tx).apply { setTextIsSelectable(true) })
+        }
+        if (items.size == 1 && items[0].file != null) {
+            val acts = LinearLayout(this).apply { setPadding(0, dp(18), 0, 0) }
+            fun chip(t: String, go: () -> Unit) = acts.addView(tv(t, 13f, Color.BLACK, true).apply {
+                gravity = Gravity.CENTER; setPadding(dp(14), dp(10), dp(14), dp(10)); background = bg(pal.ac, 18); setOnClickListener { go() }
+            }, LinearLayout.LayoutParams(W, W).apply { rightMargin = dp(8) })
+            chip("Abrir ubicación") { dlg.dismiss(); openLocation(items[0]) }
+            chip("Copiar ruta") { dlg.dismiss(); copyPath(items) }
+            body.addView(HorizontalScrollView(this).apply { addView(acts) })
         }
     }
 
@@ -1333,10 +1591,19 @@ class MainActivity : AppCompatActivity() {
         return r
     }
 
-    private fun drow(g: String, t: String, s: String?, go: () -> Unit) = drowV(glyph(g, pal.ac, pal.bg), t, s, 26, go)
+    private fun drow(g: String, t: String, s: String?, go: () -> Unit) = drowV(iconTile(g, 34, 10), t, s, 34, go)
 
     private fun buildDrawer() {
         drawerPanel.removeAllViews()
+        val head = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(24), dp(18), dp(18)); background = pal.barDrawable()
+        }
+        head.addView(iconTile("folder", 46, 14, false, true), dp(46), dp(46))
+        val htx = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
+        htx.addView(tv("Folio", 20f, Color.WHITE, true))
+        htx.addView(tv("RonnDu Corp. · v${versionName()}", 12f, 0xCCFFFFFF.toInt()))
+        head.addView(htx)
+        drawerPanel.addView(head)
         val tabs = LinearLayout(this)
         listOf("folder", "star", "clock").forEachIndexed { i, g ->
             val cell = LinearLayout(this).apply {
@@ -1388,6 +1655,7 @@ class MainActivity : AppCompatActivity() {
         m.add(0, 3, 3, "Invertir selección").apply { icon = glyphIcon("invert", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
         m.add(0, 4, 4, "Ajustes")
         m.add(0, 5, 5, "Acerca de Folio")
+        m.add(0, 6, 6, "Propiedades").apply { icon = glyphIcon("info", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
         return true
     }
 
@@ -1399,6 +1667,7 @@ class MainActivity : AppCompatActivity() {
         m.findItem(3)?.isVisible = s
         m.findItem(4)?.isVisible = !s
         m.findItem(5)?.isVisible = !s
+        m.findItem(6)?.isVisible = s
         return super.onPrepareOptionsMenu(m)
     }
 
@@ -1411,6 +1680,7 @@ class MainActivity : AppCompatActivity() {
             3 -> invertSel()
             4 -> startActivity(Intent(this, SettingsActivity::class.java))
             5 -> about()
+            6 -> showProps(selNodes())
         }
         return true
     }

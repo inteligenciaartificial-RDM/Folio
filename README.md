@@ -40,3 +40,10 @@ Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc.
 - Android/data y Android/obb en Android 13+: lista de apps con su icono y permiso por app (el sistema pide permiso por carpeta).
 - Selección como en Gestor+: contador n/m, seleccionar todo, invertir, y "Ver más" (compartir, comprimir/descomprimir ZIP, propiedades, abrir con/como, favoritos, acceso directo, ocultar, copiar ruta).
 - Miniaturas de video con icono de reproducción.
+
+## v1.1.0
+- Interfaz nueva: tarjeta de almacenamiento con anillo, categorías en tarjetas, recientes con miniaturas, ubicaciones; barra inferior flotante, migas de pan en tarjeta, menú lateral con cabecera.
+- Iconos tonales con glifos de Material Design Icons.
+- 10 temas con degradado (Aurora, Atardecer, Océano profundo, Esmeralda, Carmesí y negro, Medianoche, Fuego, Grafito dorado, Lavanda, Amanecer) y selector con vista previa.
+- Propiedades completas (tipo, ubicación, tamaño, fechas, permisos y metadatos de imagen, audio, video y APK) con botón "Abrir ubicación"; icono de propiedades en la barra al seleccionar.
+- La versión de la app es la del zip: la app muestra "1.1.0" en Acerca de y en el menú lateral.

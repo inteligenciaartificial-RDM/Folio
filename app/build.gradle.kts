@@ -3,9 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Cada ejecución de GitHub Actions sube el número: 1.0.1, 1.0.2, 1.0.3...
-val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-val base = (project.findProperty("folioVersion") as String?) ?: "1.0"
+val base = (project.findProperty("folioVersion") as String?) ?: "1.1.0"
+val parts = base.split(".").map { it.toIntOrNull() ?: 0 }
+val code = parts.getOrElse(0) { 0 } * 10000 + parts.getOrElse(1) { 0 } * 100 + parts.getOrElse(2) { 0 }
 
 android {
     namespace = "com.ronndu.folio"
@@ -14,14 +14,16 @@ android {
         applicationId = "com.ronndu.folio"
         minSdk = 24
         targetSdk = 34
-        versionCode = run
-        versionName = "$base.$run"
+        versionCode = code
+        versionName = base
+        resValue("string", "build_run", System.getenv("GITHUB_RUN_NUMBER") ?: "local")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { resValues = true }
 }
 
 dependencies {

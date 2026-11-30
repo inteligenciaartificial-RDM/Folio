@@ -79,7 +79,7 @@ class PlayerActivity : AppCompatActivity() {
             setPadding(dp(24), dp(40), dp(24), dp(28))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pal.bar, pal.bg))
         }
-        root.addView(iconTile("aud", 220, 28), dp(220), dp(220))
+        root.addView(iconTile("aud", 220, 28, false, true), dp(220), dp(220))
         tvName = TextView(this).apply {
             textSize = 20f; setTextColor(pal.tx); gravity = Gravity.CENTER; maxLines = 2
             setPadding(0, dp(28), 0, dp(4)); setTypeface(typeface, Typeface.BOLD)

@@ -50,6 +50,7 @@ private val MDI = mapOf(
     "tune" to "M3,17V19H9V17H3M3,5V7H13V5H3M13,21V19H21V17H13V15H11V21H13M7,9V11H3V13H7V15H9V9H7M21,13V11H11V13H21M15,9H17V7H21V5H17V3H15V9Z",
     "close" to "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
     "selectall" to "M9,9H15V15H9M7,17H17V7H7M15,5H17V3H15M15,21H17V19H15M19,17H21V15H19M19,9H21V7H19M19,13H21V11H19M19,21A2,2 0 0,0 21,19H19M7,21V19H5A2,2 0 0,0 7,21M5,5H7V3A2,2 0 0,0 5,5M3,17H5V15H3M3,9H5V7H3M3,13H5V11H3M11,21H13V19H11M11,5H13V3H11V5Z",
+    "info" to "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z",
     "more" to "M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z"
 )
 
@@ -191,39 +192,61 @@ private val GR = mapOf(
     "pc" to Triple("#9DB4C0", "#6C8794", "#3E5460"),
     "folder" to Triple("#FFD27A", "#FFA33D", "#E8730C"),
     "file" to Triple("#B0C4CE", "#78909C", "#4A6572"),
-    "other" to Triple("#B0C4CE", "#78909C", "#4A6572")
+    "other" to Triple("#B0C4CE", "#78909C", "#4A6572"),
+    "home" to Triple("#FFC27A", "#FF9A3D", "#E5731A"),
+    "trash" to Triple("#FF9E9E", "#EF5350", "#C62828"),
+    "plus" to Triple("#80CBC4", "#26A69A", "#00796B"),
+    "gear" to Triple("#B0BEC5", "#78909C", "#455A64"),
+    "star" to Triple("#FFE082", "#FFC107", "#FF8F00"),
+    "info" to Triple("#90CAF9", "#42A5F5", "#1565C0"),
+    "share" to Triple("#80DEEA", "#26C6DA", "#00838F"),
+    "copy" to Triple("#CE93D8", "#AB47BC", "#6A1B9A")
 )
 
-/** Mosaico premium: degradado de 3 tonos, brillo superior, sombra inferior, borde de cristal y glifo con relieve. */
-class TileDrawable(t: String, private val c1: Int, private val c2: Int, private val c3: Int, private val rad: Float) : Drawable() {
+/** Mosaico: modo tonal (elegante, por defecto) o glossy (degradado con brillo). */
+class TileDrawable(
+    t: String, private val c1: Int, private val c2: Int, private val c3: Int,
+    private val rad: Float, private val tonal: Boolean, dark: Boolean
+) : Drawable() {
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gl = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bd = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x40FFFFFF }
+    private val bd = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val shadow = Glyph(t, 0x66000000, 0x00FFFFFF)
-    private val main = Glyph(t, Color.WHITE, Color.TRANSPARENT)
+    private val main = Glyph(t, if (!tonal) Color.WHITE else if (dark) c1 else c3, Color.TRANSPARENT)
+    private val tint = if (dark) 0x38000000 else 0x30000000
 
     override fun draw(c: Canvas) {
         val b = RectF(bounds)
         val w = b.width(); val h = b.height()
         if (w <= 0f) return
         val path = Path().apply { addRoundRect(b, rad, rad, Path.Direction.CW) }
-        bg.shader = LinearGradient(b.left, b.top, b.right, b.bottom, intArrayOf(c1, c2, c3), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
-        c.drawPath(path, bg)
-        c.save()
-        c.clipPath(path)
-        gl.shader = LinearGradient(0f, b.top, 0f, b.top + h * .55f, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-        c.drawRect(b.left, b.top, b.right, b.top + h * .55f, gl)
-        gl.shader = LinearGradient(0f, b.bottom - h * .35f, 0f, b.bottom, 0x00000000, 0x38000000, Shader.TileMode.CLAMP)
-        c.drawRect(b.left, b.bottom - h * .35f, b.right, b.bottom, gl)
-        c.restore()
-        bd.strokeWidth = maxOf(1f, w / 60f)
-        val hf = bd.strokeWidth / 2
-        c.drawRoundRect(RectF(b.left + hf, b.top + hf, b.right - hf, b.bottom - hf), rad, rad, bd)
-        val inset = (w * .2f).toInt()
+        if (tonal) {
+            bg.shader = null
+            bg.color = (c2 and 0xFFFFFF) or tint
+            c.drawPath(path, bg)
+            bd.strokeWidth = maxOf(1f, w / 60f)
+            bd.color = (c2 and 0xFFFFFF) or 0x66000000
+            val hf = bd.strokeWidth / 2
+            c.drawRoundRect(RectF(b.left + hf, b.top + hf, b.right - hf, b.bottom - hf), rad, rad, bd)
+        } else {
+            bg.shader = LinearGradient(b.left, b.top, b.right, b.bottom, intArrayOf(c1, c2, c3), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
+            c.drawPath(path, bg)
+            c.save()
+            c.clipPath(path)
+            gl.shader = LinearGradient(0f, b.top, 0f, b.top + h * .55f, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            c.drawRect(b.left, b.top, b.right, b.top + h * .55f, gl)
+            gl.shader = LinearGradient(0f, b.bottom - h * .35f, 0f, b.bottom, 0x00000000, 0x38000000, Shader.TileMode.CLAMP)
+            c.drawRect(b.left, b.bottom - h * .35f, b.right, b.bottom, gl)
+            c.restore()
+            bd.strokeWidth = maxOf(1f, w / 60f)
+            bd.color = 0x40FFFFFF
+            val hf = bd.strokeWidth / 2
+            c.drawRoundRect(RectF(b.left + hf, b.top + hf, b.right - hf, b.bottom - hf), rad, rad, bd)
+        }
+        val inset = (w * (if (tonal) .22f else .2f)).toInt()
         val off = maxOf(1, (w / 38f).toInt())
         val l = bounds.left + inset; val tp = bounds.top + inset; val r = bounds.right - inset; val bt = bounds.bottom - inset
-        shadow.setBounds(l, tp + off, r, bt + off)
-        shadow.draw(c)
+        if (!tonal) { shadow.setBounds(l, tp + off, r, bt + off); shadow.draw(c) }
         val n = c.saveLayer(l.toFloat(), tp.toFloat(), r.toFloat(), bt.toFloat(), null)
         main.setBounds(l, tp, r, bt)
         main.draw(c)
@@ -236,8 +259,9 @@ class TileDrawable(t: String, private val c1: Int, private val c2: Int, private 
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false) {
+fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false, glossy: Boolean = false) {
     val g = GR[t] ?: GR["file"]!!
+    val dark = T.cur(this).dark
     v.background = null
     v.setPadding(0, 0, 0, 0)
     v.scaleType = ImageView.ScaleType.FIT_XY
@@ -245,7 +269,7 @@ fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp 
     v.outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, o: Outline) { o.setRoundRect(0, 0, view.width, view.height, dp(radDp).toFloat()) }
     }
-    v.setImageDrawable(TileDrawable(t, Color.parseColor(g.first), Color.parseColor(g.second), Color.parseColor(g.third), dp(radDp).toFloat()))
+    v.setImageDrawable(TileDrawable(t, Color.parseColor(g.first), Color.parseColor(g.second), Color.parseColor(g.third), dp(radDp).toFloat(), !glossy, dark))
     if (elev) {
         v.elevation = dp(7).toFloat()
         if (Build.VERSION.SDK_INT >= 28) {
@@ -255,8 +279,8 @@ fun Context.applyTile(v: ImageView, t: String, sizeDp: Int, radDp: Int = sizeDp 
     } else v.elevation = 0f
 }
 
-fun Context.iconTile(t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false): ImageView =
-    ImageView(this).also { applyTile(it, t, sizeDp, radDp, elev) }
+fun Context.iconTile(t: String, sizeDp: Int, radDp: Int = sizeDp / 4, elev: Boolean = false, glossy: Boolean = false): ImageView =
+    ImageView(this).also { applyTile(it, t, sizeDp, radDp, elev, glossy) }
 
 fun Context.glyph(t: String, fg: Int, hole: Int): ImageView = ImageView(this).apply { setImageDrawable(Glyph(t, fg, hole)) }
 
