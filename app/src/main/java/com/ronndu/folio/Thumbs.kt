@@ -43,6 +43,20 @@ object Thumbs {
         else -> null
     }
 
+    /** Busca cover.jpg, folder.jpg, etc. en la carpeta de una canción. */
+    fun folderCover(dir: java.io.File?): Bitmap? {
+        if (dir == null) return null
+        val names = setOf("cover", "folder", "front", "albumart", "albumartsmall", "album", "artwork")
+        val exts = setOf("jpg", "jpeg", "png", "webp")
+        val f = dir.listFiles()?.firstOrNull { it.isFile && it.extension.lowercase() in exts && it.nameWithoutExtension.lowercase() in names } ?: return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        if (o.outWidth <= 0) return null
+        var s = 1
+        while (o.outWidth / s > 1200 || o.outHeight / s > 1200) s *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+
     fun rotate(b: Bitmap, path: String): Bitmap {
         val deg = try {
             when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) { 6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f }
@@ -98,8 +112,8 @@ object Thumbs {
         try {
             val f = n.file
             if (f != null) r.setDataSource(f.path) else r.setDataSource(c, n.doc!!.uri)
-            val d = r.embeddedPicture ?: return null
-            val b = BitmapFactory.decodeByteArray(d, 0, d.size) ?: return null
+            val d = r.embeddedPicture
+            val b = (if (d != null) BitmapFactory.decodeByteArray(d, 0, d.size) else null) ?: folderCover(n.file?.parentFile) ?: return null
             return square(b, px)
         } finally {
             r.release()

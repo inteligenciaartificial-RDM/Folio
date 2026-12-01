@@ -438,8 +438,8 @@ class MainActivity : AppCompatActivity() {
         fun loc(g: String, t: String, s: String, go: () -> Unit) { p.addView(drowV(iconTile(g, 40, 12), t, s, 40, go)) }
         loc("storage", "Almacenamiento interno", "${sizeStr(free)} libres de ${sizeStr(tot)}") { goDir(root, "Almacenamiento") }
         loc("cloud", "Nube", "${sp().getStringSet("clouds", emptySet())!!.size} cuentas conectadas") { showClouds() }
-        loc("remote", "Remoto", "Próximamente") { toast("Remoto estará disponible en una próxima versión") }
-        loc("pc", "Acceso desde PC", "Próximamente") { toast("Acceso desde PC estará disponible en una próxima versión") }
+        loc("remote", "Remoto", "${ServerStore.load(this).size} servidores · FTP, SFTP, WebDAV") { startActivity(Intent(this, RemoteActivity::class.java)) }
+        loc("pc", "Acceso desde PC", if (PcServer.server != null) "Servidor activo" else "Servidor web local por Wi-Fi") { startActivity(Intent(this, PcActivity::class.java)) }
         loc("trash", "Papelera", "Archivos eliminados") { goDir(trash(), "Papelera") }
         col.addView(p)
 
@@ -832,7 +832,7 @@ class MainActivity : AppCompatActivity() {
             n.isDir -> {
                 val f = n.file
                 val rk = if (f != null) restrictedKey(f) else null
-                if (rk != null) enterRestricted(rk) else { stack.add(n); listOverride = null; filter = ""; showBrowse() }
+                if (rk != null) enterRestricted(rk) else { val fromOv = listOverride != null; stack.add(n); listOverride = null; filter = ""; if (fromOv) barTitle = n.name; showBrowse() }
             }
             else -> open(n)
         }
@@ -873,6 +873,7 @@ class MainActivity : AppCompatActivity() {
         }
         bottom.removeAllViews()
         if (sel.isNotEmpty()) {
+            if (inTrash()) btn("check", "Restaurar") { doRestore() }
             btn("copy", "Copiar") { doCopy(true) }
             btn("cut", "Mover") { doCopy(false) }
             if (sel.size == 1) btn("edit", "Renombrar") { doRename() }
@@ -922,7 +923,13 @@ class MainActivity : AppCompatActivity() {
                 val useTrash = sp().getBoolean("trash", true) && !inTrash()
                 pool.execute {
                     for (n in items) {
-                        try { if (n.file != null && useTrash) Ops.move(this, n, Node(file = trash())) else n.delete() } catch (e: Exception) { }
+                        try {
+                            if (n.file != null && useTrash) {
+                                val tn = Ops.uniq(Node(file = trash()), n.name)
+                                Ops.move(this, n, Node(file = trash()))
+                                sp().edit().putString("orig:$tn", n.file.path).apply()
+                            } else n.delete()
+                        } catch (e: Exception) { }
                     }
                     ui.post { sel.clear(); showBrowse() }
                 }
@@ -941,6 +948,70 @@ class MainActivity : AppCompatActivity() {
         selNodes().filter { it.file != null }.forEach { if (!s.remove(it.key)) s.add(it.key) }
         sp().edit().putStringSet("favs", s).apply()
         sel.clear(); toast("Favoritos actualizados"); showBrowse(); buildDrawer()
+    }
+
+    private fun doRestore() {
+        val items = selNodes()
+        if (items.isEmpty()) return
+        toast("Restaurando…")
+        pool.execute {
+            var ok = 0
+            for (n in items) {
+                val f = n.file ?: continue
+                val orig = sp().getString("orig:" + f.name, null)
+                val dest = if (orig != null) (File(orig).parentFile ?: File(root, "Download/Restaurados")) else File(root, "Download/Restaurados")
+                try {
+                    dest.mkdirs()
+                    Ops.move(this, n, Node(file = dest))
+                    sp().edit().remove("orig:" + f.name).apply()
+                    ok++
+                } catch (e: Exception) { }
+            }
+            ui.post { sel.clear(); toast("Restaurados: $ok"); showBrowse() }
+        }
+    }
+
+    private fun emptyTrash() {
+        AlertDialog.Builder(this).setTitle("¿Vaciar la papelera?")
+            .setMessage("Se eliminarán definitivamente todos los archivos de la papelera.")
+            .setPositiveButton("Vaciar") { _, _ ->
+                pool.execute {
+                    trash().listFiles()?.forEach { try { it.deleteRecursively() } catch (e: Exception) { } }
+                    val e = sp().edit()
+                    sp().all.keys.filter { it.startsWith("orig:") }.forEach { e.remove(it) }
+                    e.apply()
+                    ui.post { sel.clear(); toast("Papelera vacía"); showBrowse() }
+                }
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun searchDialog() {
+        val e = android.widget.EditText(this).apply { setText(filter); setSingleLine(); hint = "Nombre del archivo o carpeta" }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
+        val b = AlertDialog.Builder(this).setTitle("Buscar").setView(box)
+            .setPositiveButton("En todo el almacenamiento") { _, _ -> globalSearch(e.text.toString().trim()) }
+            .setNegativeButton("Cancelar", null)
+        if (mode == "browse") b.setNeutralButton("En esta carpeta") { _, _ -> filter = e.text.toString().trim(); drawList() }
+        b.show()
+    }
+
+    private fun globalSearch(q: String) {
+        if (q.isEmpty()) return
+        toast("Buscando…")
+        val hidden = sp().getBoolean("showHidden", false)
+        pool.execute {
+            val found = try {
+                root.walkTopDown().onEnter { it.name != "Android" && (hidden || !it.name.startsWith(".")) }
+                    .filter { it.path != root.path && it.name.contains(q, true) }
+                    .take(1000).map { Node(file = it) }.toList()
+            } catch (e: Exception) { emptyList() }
+            ui.post {
+                drawer.closeDrawers()
+                stack = ArrayList(); listOverride = found; sel.clear(); filter = ""
+                barTitle = "Resultados: $q"
+                showBrowse()
+            }
+        }
     }
 
     private fun uriOf(n: Node): Uri = n.file?.let { FileProvider.getUriForFile(this, "$packageName.provider", it) } ?: n.doc!!.uri
@@ -1633,6 +1704,8 @@ class MainActivity : AppCompatActivity() {
                 col.addView(drow("app", "Aplicaciones", "${apps.size} instaladas") { drawer.closeDrawers(); showApps() })
                 sp().getStringSet("clouds", emptySet())!!.forEach { u -> col.addView(drow("cloud", cloudLabel(u), null) { openCloud(u) }) }
                 col.addView(drow("plus", "Conectar nube", null) { drawer.closeDrawers(); showClouds() })
+                col.addView(drow("remote", "Remoto (FTP, SFTP, WebDAV)", null) { drawer.closeDrawers(); startActivity(Intent(this, RemoteActivity::class.java)) })
+                col.addView(drow("pc", "Acceso desde PC", null) { drawer.closeDrawers(); startActivity(Intent(this, PcActivity::class.java)) })
             }
             1 -> sp().getStringSet("favs", emptySet())!!.map { File(it) }.filter { it.exists() }.forEach { f ->
                 col.addView(drowV(iconTile(if (f.isDirectory) "folder" else gname(f.name), 36), f.name, f.parent, 36) {
@@ -1656,6 +1729,7 @@ class MainActivity : AppCompatActivity() {
         m.add(0, 4, 4, "Ajustes")
         m.add(0, 5, 5, "Acerca de Folio")
         m.add(0, 6, 6, "Propiedades").apply { icon = glyphIcon("info", Color.WHITE); setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
+        m.add(0, 7, 7, "Vaciar papelera")
         return true
     }
 
@@ -1668,19 +1742,21 @@ class MainActivity : AppCompatActivity() {
         m.findItem(4)?.isVisible = !s
         m.findItem(5)?.isVisible = !s
         m.findItem(6)?.isVisible = s
+        m.findItem(7)?.isVisible = !s && mode == "browse" && inTrash()
         return super.onPrepareOptionsMenu(m)
     }
 
     override fun onOptionsItemSelected(mi: MenuItem): Boolean {
         if (toggle.onOptionsItemSelected(mi)) return true
         when (mi.itemId) {
-            0 -> ask("Buscar en esta carpeta", filter) { q -> filter = q; if (mode == "browse") drawList() }
+            0 -> searchDialog()
             1 -> if (mode == "apps") appSortDialog() else if (mode == "browse") showViewPanel()
             2 -> if (mode == "browse") { cur.forEach { sel.add(it.key) }; setBar("${sel.size}/${cur.size}"); rv?.adapter?.notifyDataSetChanged(); refreshBottom() }
             3 -> invertSel()
             4 -> startActivity(Intent(this, SettingsActivity::class.java))
             5 -> about()
             6 -> showProps(selNodes())
+            7 -> emptyTrash()
         }
         return true
     }

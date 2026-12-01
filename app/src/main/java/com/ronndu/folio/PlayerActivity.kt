@@ -4,7 +4,12 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import androidx.core.graphics.ColorUtils
+import java.util.concurrent.Executors
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -44,6 +49,10 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var tvTot: TextView
     private lateinit var btnPlay: ImageView
     private lateinit var btnRep: ImageView
+    private lateinit var cover: ImageView
+    private lateinit var rootBox: LinearLayout
+    private val pool = Executors.newSingleThreadExecutor()
+    private var gen = 0
 
     // video
     private lateinit var vv: VideoView
@@ -79,7 +88,10 @@ class PlayerActivity : AppCompatActivity() {
             setPadding(dp(24), dp(40), dp(24), dp(28))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pal.bar, pal.bg))
         }
-        root.addView(iconTile("aud", 220, 28, false, true), dp(220), dp(220))
+        rootBox = root
+        cover = iconTile("aud", 280, 30, false, true)
+        cover.elevation = dp(12).toFloat()
+        root.addView(cover, dp(280), dp(280))
         tvName = TextView(this).apply {
             textSize = 20f; setTextColor(pal.tx); gravity = Gravity.CENTER; maxLines = 2
             setPadding(0, dp(28), 0, dp(4)); setTypeface(typeface, Typeface.BOLD)
@@ -132,6 +144,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun load(i: Int) {
         idx = i; ready = false
+        val g = ++gen
+        loadMeta(i, g)
         mp?.release()
         tvName.text = names.getOrElse(i) { "" }
         tvSub.text = "${i + 1} de ${items.size}"
@@ -152,6 +166,55 @@ class PlayerActivity : AppCompatActivity() {
             m.prepareAsync()
         } catch (e: Exception) { toast("No se puede reproducir este archivo") }
         updPlay()
+    }
+
+    private fun decodeBytes(d: ByteArray): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(d, 0, d.size, o)
+        var s = 1
+        while (o.outWidth / s > 1200 || o.outHeight / s > 1200) s *= 2
+        return BitmapFactory.decodeByteArray(d, 0, d.size, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+
+    private fun loadMeta(i: Int, g: Int) {
+        val s = items[i]
+        pool.execute {
+            var bmp: Bitmap? = null
+            var title: String? = null
+            var artist: String? = null
+            var album: String? = null
+            val r = MediaMetadataRetriever()
+            try {
+                if (s.startsWith("/")) r.setDataSource(s) else r.setDataSource(this, Uri.parse(s))
+                val d = r.embeddedPicture
+                if (d != null) bmp = decodeBytes(d)
+                title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            } catch (e: Exception) {
+            } finally {
+                try { r.release() } catch (e: Exception) { }
+            }
+            if (bmp == null && s.startsWith("/")) bmp = Thumbs.folderCover(File(s).parentFile)
+            val b = bmp; val t = title; val a = artist; val al = album
+            ui.post { if (g == gen) applyMeta(i, b, t, a, al) }
+        }
+    }
+
+    private fun applyMeta(i: Int, b: Bitmap?, t: String?, a: String?, al: String?) {
+        if (!t.isNullOrBlank()) tvName.text = t
+        val sub = listOfNotNull(a, al).filter { it.isNotBlank() }.joinToString(" · ")
+        tvSub.text = if (sub.isNotEmpty()) sub + "  ·  ${i + 1}/${items.size}" else "${i + 1} de ${items.size}"
+        if (b != null) {
+            cover.setPadding(0, 0, 0, 0)
+            cover.scaleType = ImageView.ScaleType.CENTER_CROP
+            cover.setImageBitmap(b)
+            val avg = Bitmap.createScaledBitmap(b, 1, 1, true).getPixel(0, 0)
+            rootBox.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(ColorUtils.blendARGB(avg, Color.BLACK, .35f), pal.bg))
+        } else {
+            applyTile(cover, "aud", 280, 30, false, true)
+            rootBox.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pal.bar, pal.bg))
+        }
     }
 
     private fun updPlay() {

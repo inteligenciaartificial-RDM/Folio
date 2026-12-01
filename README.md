@@ -47,3 +47,10 @@ Folio usa el selector del sistema: conecta Google Drive, OneDrive, Dropbox, etc.
 - 10 temas con degradado (Aurora, Atardecer, Océano profundo, Esmeralda, Carmesí y negro, Medianoche, Fuego, Grafito dorado, Lavanda, Amanecer) y selector con vista previa.
 - Propiedades completas (tipo, ubicación, tamaño, fechas, permisos y metadatos de imagen, audio, video y APK) con botón "Abrir ubicación"; icono de propiedades en la barra al seleccionar.
 - La versión de la app es la del zip: la app muestra "1.1.0" en Acerca de y en el menú lateral.
+
+## v1.2.0
+- Reproductor de audio con carátula (imagen incrustada del mp3 o cover.jpg/folder.jpg de la carpeta), título, artista y álbum; el fondo toma el color de la carátula. Las miniaturas de audio también usan la portada de la carpeta.
+- Remoto: servidores FTP, SFTP y WebDAV (Nextcloud, Synology, Box, pCloud...). Explorar, abrir, descargar a Descargas/Folio, subir, crear carpetas, renombrar y eliminar.
+- Acceso desde PC: servidor web local con PIN. Desde el navegador del PC se puede navegar, ver, descargar archivos o carpetas en ZIP, subir, crear, renombrar y eliminar.
+- Papelera: restaurar a la ubicación original y vaciar papelera.
+- Búsqueda en todo el almacenamiento (archivos y carpetas).
